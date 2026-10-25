@@ -6,6 +6,7 @@
 
 #include "pages/home_page.h"
 #include "pages/settings_page.h"
+#include "services/time_service.h"
 #include "services/wifi_service.h"
 #include "ui/ui_common.h"
 
@@ -22,7 +23,7 @@ constexpr int kTabCount = 4;
 SPIClass touchSpi(HSPI);
 XPT2046_Touchscreen touchscreen(kTouchCsPin, kTouchIrqPin);
 
-uint8_t drawBuffer[kScreenWidth * kScreenHeight / 25 * (LV_COLOR_DEPTH / 8)];
+uint8_t drawBuffer[kScreenWidth * kScreenHeight / 30 * (LV_COLOR_DEPTH / 8)];
 uint32_t lastTick;
 lv_obj_t *pageBody;
 lv_obj_t *tabButtons[kTabCount];
@@ -35,6 +36,7 @@ lv_obj_t *wifiStatusIcon;
 uint8_t currentTab;
 uint8_t completedTasks;
 lv_obj_t *headerTitle;
+bool timeSyncConfigured;
 
 const char *const kTabTitles[kTabCount] = {
   "Chính", "Việc", "Nhắc nhở", "Cài đặt"};
@@ -74,6 +76,11 @@ void update_wifi_status(lv_timer_t *) {
     lv_label_set_text(wifiStatusLabel, "Mất kết nối");
     lv_obj_set_style_text_color(wifiStatusIcon, kMuted, 0);
     return;
+  }
+
+  if (!timeSyncConfigured) {
+    BonbaUi::time_service_begin();
+    timeSyncConfigured = true;
   }
 
   const int rssi = WiFi.RSSI();

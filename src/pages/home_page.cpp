@@ -1,12 +1,74 @@
 #include "home_page.h"
 
+#include <cstdio>
+#include <time.h>
+
+#include "../services/time_service.h"
 #include "../ui/ui_common.h"
 
-extern const lv_font_t lv_font_clock_54;
+extern const lv_font_t lv_font_clock_80;
 extern const lv_font_t lv_font_temperature_36;
 
 namespace BonbaUi {
 namespace {
+
+struct ClockState {
+  lv_obj_t *timeLabel = nullptr;
+  lv_obj_t *dateLabel = nullptr;
+  lv_timer_t *timer = nullptr;
+  int displayedMinute = -1;
+  bool waitingShown = false;
+};
+
+ClockState clockState;
+
+void update_clock(lv_timer_t *timer) {
+  ClockState *state = timer == nullptr
+                          ? &clockState
+                          : static_cast<ClockState *>(lv_timer_get_user_data(timer));
+  if (state->timeLabel == nullptr || state->dateLabel == nullptr) {
+    return;
+  }
+
+  struct tm localTime = {};
+  if (!time_service_get_local_time(&localTime)) {
+    if (!state->waitingShown) {
+      lv_label_set_text(state->timeLabel, "--:--");
+      lv_label_set_text(state->dateLabel, "Đang chờ Wi-Fi/NTP");
+      state->waitingShown = true;
+    }
+    return;
+  }
+
+  if (!state->waitingShown && state->displayedMinute == localTime.tm_min) {
+    return;
+  }
+
+  static const char *const weekdays[] = {
+      "Chủ Nhật", "Thứ Hai", "Thứ Ba", "Thứ Tư", "Thứ Năm", "Thứ Sáu",
+      "Thứ Bảy"};
+  char timeText[6];
+  char dateText[48];
+  strftime(timeText, sizeof(timeText), "%H:%M", &localTime);
+  snprintf(dateText, sizeof(dateText), "%s, %02d Thg %02d",
+           weekdays[localTime.tm_wday], localTime.tm_mday,
+           localTime.tm_mon + 1);
+  lv_label_set_text(state->timeLabel, timeText);
+  lv_label_set_text(state->dateLabel, dateText);
+  state->displayedMinute = localTime.tm_min;
+  state->waitingShown = false;
+}
+
+void on_clock_label_deleted(lv_event_t *event) {
+  ClockState *state =
+      static_cast<ClockState *>(lv_event_get_user_data(event));
+  if (state->timer != nullptr) {
+    lv_timer_delete(state->timer);
+    state->timer = nullptr;
+  }
+  state->timeLabel = nullptr;
+  state->dateLabel = nullptr;
+}
 
 void add_weather_shape(lv_obj_t *parent, int x, int y, int width, int height,
                        lv_color_t color, int radius) {
@@ -35,16 +97,23 @@ void make_weather_icon(lv_obj_t *parent) {
 }  // namespace
 
 void create_home_page(lv_obj_t *parent) {
-  lv_obj_t *timeLabel = make_label(parent, "16:25", 0, 25, kWhite);
+  clockState = ClockState{};
+  lv_obj_t *timeLabel = make_label(parent, "--:--", 0, 25, kWhite);
   lv_obj_set_width(timeLabel, 320);
   lv_obj_set_style_text_align(timeLabel, LV_TEXT_ALIGN_CENTER, 0);
-  lv_obj_set_style_text_font(timeLabel, &lv_font_clock_54, 0);
+  lv_obj_set_style_text_font(timeLabel, &lv_font_clock_80, 0);
+  lv_obj_set_style_text_letter_space(timeLabel, -2, 0);
+  clockState.timeLabel = timeLabel;
 
-
-  lv_obj_t *dateLabel = make_label(parent, "Chủ Nhật, 25 Thg 10", 0, 126,
+  lv_obj_t *dateLabel = make_label(parent, "Đang chờ Wi-Fi/NTP", 0, 126,
                                    kMuted);
   lv_obj_set_width(dateLabel, 320);
   lv_obj_set_style_text_align(dateLabel, LV_TEXT_ALIGN_CENTER, 0);
+  clockState.dateLabel = dateLabel;
+  lv_obj_add_event_cb(timeLabel, on_clock_label_deleted, LV_EVENT_DELETE,
+                      &clockState);
+  update_clock(nullptr);
+  clockState.timer = lv_timer_create(update_clock, 1000, &clockState);
 
   lv_obj_t *weatherCard = make_card(parent, 12, 202, 296, 184, kSurface);
   make_weather_icon(weatherCard);
