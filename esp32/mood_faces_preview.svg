@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="806" height="590" viewBox="0 0 806 590">
+  <rect width="806" height="590" fill="#121212"/>
+  <text x="40" y="48" fill="#FFFFFF" font-family="Segoe UI, sans-serif" font-size="25" font-weight="700">Khuôn mặt theo tiến độ công việc</text>
+  <text x="40" y="76" fill="#9CA3AF" font-family="Segoe UI, sans-serif" font-size="15">Mỗi thẻ trẻ: tên · tổng sao · biểu cảm và phần trăm hoàn thành hôm nay</text>
+
+  <g font-family="Segoe UI, sans-serif" text-anchor="middle">
+    <g transform="translate(34 102)">
+      <rect width="208" height="224" rx="16" fill="#1E1E24"/>
+      <circle cx="104" cy="83" r="48" fill="#F4B8B8" stroke="#47342B" stroke-width="3"/>
+      <ellipse cx="88" cy="74" rx="4" ry="7" fill="#47342B"/>
+      <ellipse cx="120" cy="74" rx="4" ry="7" fill="#47342B"/>
+      <path d="M82 111 Q104 85 126 111" fill="none" stroke="#47342B" stroke-width="4" stroke-linecap="round"/>
+      <path d="M73 87 C67 97 67 102 73 104 C79 102 79 97 73 87Z" fill="#70C8E8"/>
+      <path d="M135 87 C129 97 129 102 135 104 C141 102 141 97 135 87Z" fill="#70C8E8"/>
+      <text x="104" y="164" fill="#FFFFFF" font-size="17" font-weight="700">Rất buồn</text>
+      <text x="104" y="193" fill="#9CA3AF" font-size="14">0–19% hoàn thành</text>
+    </g>
+
+    <g transform="translate(266 102)">
+      <rect width="208" height="224" rx="16" fill="#1E1E24"/>
+      <circle cx="104" cy="83" r="48" fill="#F5C58F" stroke="#47342B" stroke-width="3"/>
+      <ellipse cx="88" cy="74" rx="4" ry="7" fill="#47342B"/>
+      <ellipse cx="120" cy="74" rx="4" ry="7" fill="#47342B"/>
+      <path d="M84 107 Q104 91 124 107" fill="none" stroke="#47342B" stroke-width="4" stroke-linecap="round"/>
+      <text x="104" y="164" fill="#FFFFFF" font-size="17" font-weight="700">Buồn</text>
+      <text x="104" y="193" fill="#9CA3AF" font-size="14">20–39% hoàn thành</text>
+    </g>
+
+    <g transform="translate(498 102)">
+      <rect width="208" height="224" rx="16" fill="#1E1E24"/>
+      <circle cx="104" cy="83" r="48" fill="#F5DC83" stroke="#47342B" stroke-width="3"/>
+      <ellipse cx="88" cy="74" rx="4" ry="7" fill="#47342B"/>
+      <ellipse cx="120" cy="74" rx="4" ry="7" fill="#47342B"/>
+      <path d="M86 102 L122 102" fill="none" stroke="#47342B" stroke-width="4" stroke-linecap="round"/>
+      <text x="104" y="164" fill="#FFFFFF" font-size="17" font-weight="700">Bình thường</text>
+      <text x="104" y="193" fill="#9CA3AF" font-size="14">40–59% hoàn thành</text>
+    </g>
+
+    <g transform="translate(150 340)">
+      <rect width="208" height="224" rx="16" fill="#1E1E24"/>
+      <circle cx="104" cy="83" r="48" fill="#B8E2A4" stroke="#47342B" stroke-width="3"/>
+      <ellipse cx="88" cy="74" rx="4" ry="7" fill="#47342B"/>
+      <ellipse cx="120" cy="74" rx="4" ry="7" fill="#47342B"/>
+      <path d="M82 94 Q104 120 126 94" fill="none" stroke="#47342B" stroke-width="4" stroke-linecap="round"/>
+      <text x="104" y="164" fill="#FFFFFF" font-size="17" font-weight="700">Vui</text>
+      <text x="104" y="193" fill="#9CA3AF" font-size="14">60–79% hoàn thành</text>
+    </g>
+
+    <g transform="translate(398 340)">
+      <rect width="208" height="224" rx="16" fill="#1E1E24"/>
+      <circle cx="104" cy="83" r="48" fill="#83D9B2" stroke="#47342B" stroke-width="3"/>
+      <path d="M81 76 Q88 66 95 76" fill="none" stroke="#47342B" stroke-width="4" stroke-linecap="round"/>
+      <path d="M113 76 Q120 66 127 76" fill="none" stroke="#47342B" stroke-width="4" stroke-linecap="round"/>
+      <ellipse cx="104" cy="101" rx="16" ry="12" fill="#47342B"/>
+      <path d="M95 112 Q104 118 113 112" fill="none" stroke="#F08E8E" stroke-width="3" stroke-linecap="round"/>
+      <text x="104" y="164" fill="#FFFFFF" font-size="17" font-weight="700">Rất vui</text>
+      <text x="104" y="193" fill="#9CA3AF" font-size="14">80–100% hoàn thành</text>
+    </g>
+  </g>
+</svg>

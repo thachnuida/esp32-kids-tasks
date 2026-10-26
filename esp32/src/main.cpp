@@ -6,6 +6,7 @@
 
 #include "pages/home_page.h"
 #include "pages/settings_page.h"
+#include "pages/tasks_page.h"
 #include "services/time_service.h"
 #include "services/wifi_service.h"
 #include "ui/ui_common.h"
@@ -18,7 +19,8 @@ constexpr int kScreenWidth = 320;
 constexpr int kScreenHeight = 480;
 constexpr int kTouchIrqPin = 36;
 constexpr int kTouchCsPin = 33;
-constexpr int kTabCount = 4;
+constexpr int kTabCount = 3;
+constexpr uint32_t kHomeReturnTimeoutMs = 30000;
 
 SPIClass touchSpi(HSPI);
 XPT2046_Touchscreen touchscreen(kTouchCsPin, kTouchIrqPin);
@@ -30,18 +32,16 @@ lv_obj_t *tabButtons[kTabCount];
 lv_obj_t *tabIcons[kTabCount];
 lv_obj_t *tabLabels[kTabCount];
 lv_obj_t *tabDots[kTabCount];
-lv_obj_t *taskCountLabel;
 lv_obj_t *wifiStatusLabel;
 lv_obj_t *wifiStatusIcon;
 uint8_t currentTab;
-uint8_t completedTasks;
-lv_obj_t *headerTitle;
 bool timeSyncConfigured;
+uint32_t lastInteractionAt;
 
 const char *const kTabTitles[kTabCount] = {
-  "Chính", "Việc", "Nhắc nhở", "Cài đặt"};
+  "Chính", "Việc", "Cài đặt"};
 const char *const kTabSymbols[kTabCount] = {
-  LV_SYMBOL_HOME, LV_SYMBOL_LIST, LV_SYMBOL_BELL, LV_SYMBOL_SETTINGS};
+  LV_SYMBOL_HOME, LV_SYMBOL_LIST, LV_SYMBOL_SETTINGS};
 
 void update_tab_styles() {
   for (uint8_t index = 0; index < kTabCount; ++index) {
@@ -52,22 +52,6 @@ void update_tab_styles() {
     lv_obj_set_style_text_color(tabLabels[index], color, 0);
     lv_obj_set_style_bg_opa(tabDots[index], selected ? LV_OPA_COVER : LV_OPA_TRANSP,
                 0);
-  }
-}
-
-void on_task_changed(lv_event_t *event) {
-  lv_obj_t *checkbox = static_cast<lv_obj_t *>(lv_event_get_target(event));
-  if (lv_obj_has_state(checkbox, LV_STATE_CHECKED)) {
-    ++completedTasks;
-  } else if (completedTasks > 0) {
-    --completedTasks;
-  }
-
-  if (taskCountLabel != nullptr) {
-    char countText[32];
-    snprintf(countText, sizeof(countText), "%u / 3 hoàn thành",
-             completedTasks);
-    lv_label_set_text(taskCountLabel, countText);
   }
 }
 
@@ -93,85 +77,24 @@ void update_wifi_status(lv_timer_t *) {
   lv_obj_set_style_text_color(wifiStatusIcon, color, 0);
 }
 
-void on_reminder_button(lv_event_t *event) {
-  lv_obj_t *button = static_cast<lv_obj_t *>(lv_event_get_target(event));
-  lv_obj_t *label = lv_obj_get_child(button, 0);
-  if (label != nullptr) {
-    lv_label_set_text(label, "Đã đánh dấu xong");
-    lv_obj_set_style_text_font(label, &lv_font_vietnamese_14, 0);
-    lv_obj_set_style_text_color(label, kTeal, 0);
-  }
-  lv_obj_set_style_bg_color(button, kMint, 0);
-}
-
-void make_tasks_page() {
-  completedTasks = 0;
-  make_label(pageBody, "Việc cần làm hôm nay", 4, 4);
-  taskCountLabel = make_label(pageBody, "0 / 3 hoàn thành", 4, 28, kMuted);
-
-  const char *const taskNames[] = {
-      "Tưới cây trong nhà", "Đi chợ buổi chiều", "Gọi điện cho gia đình"};
-  for (uint8_t index = 0; index < 3; ++index) {
-    lv_obj_t *card = make_card(pageBody, 0, 62 + index * 76, 304, 62);
-    lv_obj_t *checkbox = lv_checkbox_create(card);
-    lv_checkbox_set_text(checkbox, taskNames[index]);
-    lv_obj_set_pos(checkbox, 12, 18);
-    lv_obj_set_style_text_color(checkbox, kInk, 0);
-    lv_obj_set_style_text_font(checkbox, &lv_font_vietnamese_14, 0);
-    lv_obj_add_event_cb(checkbox, on_task_changed, LV_EVENT_VALUE_CHANGED,
-                        nullptr);
-  }
-}
-
-void make_reminders_page() {
-  make_label(pageBody, "Nhắc nhở sắp tới", 4, 4);
-
-  const char *const reminderTimes[] = {"08:00", "12:30", "20:00"};
-  const char *const reminderNames[] = {
-      "Uống thuốc", "Tưới vườn rau", "Chuẩn bị đi ngủ"};
-
-  for (uint8_t index = 0; index < 3; ++index) {
-    lv_obj_t *card = make_card(pageBody, 0, 42 + index * 78, 304, 64);
-    make_label(card, reminderTimes[index], 14, 12,
-               index == 1 ? kCoral : kTeal);
-    make_label(card, reminderNames[index], 82, 12);
-    make_label(card, index == 2 ? "Mỗi ngày" : "Hôm nay", 82, 35, kMuted);
-  }
-
-  lv_obj_t *doneButton = lv_btn_create(pageBody);
-  lv_obj_set_pos(doneButton, 0, 292);
-  lv_obj_set_size(doneButton, 304, 42);
-  lv_obj_set_style_bg_color(doneButton, kTeal, 0);
-  lv_obj_set_style_radius(doneButton, 10, 0);
-  lv_obj_t *buttonLabel = lv_label_create(doneButton);
-  lv_label_set_text(buttonLabel, "Đánh dấu nhắc nhở đã xong");
-  lv_obj_center(buttonLabel);
-  lv_obj_set_style_text_color(buttonLabel, kWhite, 0);
-  lv_obj_set_style_text_font(buttonLabel, &lv_font_vietnamese_14, 0);
-  lv_obj_add_event_cb(doneButton, on_reminder_button, LV_EVENT_CLICKED, nullptr);
-}
-
 void make_settings_page() {
   BonbaUi::create_settings_page(pageBody);
 }
 
 void show_tab(uint8_t tab) {
   currentTab = tab;
+  lastInteractionAt = millis();
   update_tab_styles();
   lv_obj_clean(pageBody);
-  taskCountLabel = nullptr;
 
   switch (tab) {
     case 0:
       BonbaUi::create_home_page(pageBody);
       break;
     case 1:
-      make_tasks_page();
+      BonbaUi::create_tasks_page(pageBody);
       break;
     case 2:
-      make_reminders_page();
-      break;
-    case 3:
       make_settings_page();
       break;
   }
@@ -193,6 +116,8 @@ void read_touch(lv_indev_t *, lv_indev_data_t *data) {
     return;
   }
 
+  lastInteractionAt = millis();
+
   const TS_Point point = touchscreen.getPoint();
   minX = std::min(minX, static_cast<int>(point.x));
   maxX = std::max(maxX, static_cast<int>(point.x));
@@ -203,6 +128,16 @@ void read_touch(lv_indev_t *, lv_indev_data_t *data) {
   data->point.y = kScreenHeight - 1 - map(point.y, minY, maxY, 0,
                                            kScreenHeight - 1);
   data->state = LV_INDEV_STATE_PRESSED;
+}
+
+void check_inactivity(lv_timer_t *) {
+  if (currentTab == 0) {
+    return;
+  }
+
+  if (millis() - lastInteractionAt >= kHomeReturnTimeoutMs) {
+    show_tab(0);
+  }
 }
 
 void build_ui() {
@@ -219,13 +154,6 @@ void build_ui() {
   lv_obj_set_style_border_width(statusBar, 0, 0);
   lv_obj_set_style_radius(statusBar, 0, 0);
   lv_obj_set_style_pad_all(statusBar, 0, 0);
-
-  lv_obj_t *syncIcon = lv_label_create(statusBar);
-  lv_label_set_text(syncIcon, LV_SYMBOL_REFRESH);
-  lv_obj_set_pos(syncIcon, 8, 4);
-  lv_obj_set_style_text_font(syncIcon, LV_FONT_DEFAULT, 0);
-  lv_obj_set_style_text_color(syncIcon, kMuted, 0);
-  headerTitle = make_label(statusBar, "Chưa đồng bộ", 27, 3, kMuted);
 
   wifiStatusIcon = lv_label_create(statusBar);
   lv_label_set_text(wifiStatusIcon, LV_SYMBOL_WIFI);
@@ -293,12 +221,14 @@ void build_ui() {
   show_tab(0);
   update_wifi_status(nullptr);
   lv_timer_create(update_wifi_status, 5000, nullptr);
+  lv_timer_create(check_inactivity, 1000, nullptr);
 }
 
 }  // namespace
 
 void setup() {
   Serial.begin(115200);
+  lastInteractionAt = millis();
   BonbaUi::wifi_service_begin();
 
   touchSpi.begin(14, 12, 13, kTouchCsPin);

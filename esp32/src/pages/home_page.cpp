@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <time.h>
 
+#include "../services/api_service.h"
 #include "../services/time_service.h"
 #include "../ui/ui_common.h"
 
@@ -15,12 +16,22 @@ namespace {
 struct ClockState {
   lv_obj_t *timeLabel = nullptr;
   lv_obj_t *dateLabel = nullptr;
+  lv_obj_t *childrenArea = nullptr;
   lv_timer_t *timer = nullptr;
+  lv_timer_t *dashboardTimer = nullptr;
   int displayedMinute = -1;
   bool waitingShown = false;
 };
 
 ClockState clockState;
+
+enum class ChildMood : uint8_t {
+  VerySad,
+  Sad,
+  Neutral,
+  Happy,
+  VeryHappy
+};
 
 void update_clock(lv_timer_t *timer) {
   ClockState *state = timer == nullptr
@@ -66,32 +77,207 @@ void on_clock_label_deleted(lv_event_t *event) {
     lv_timer_delete(state->timer);
     state->timer = nullptr;
   }
+  if (state->dashboardTimer != nullptr) {
+    lv_timer_delete(state->dashboardTimer);
+    state->dashboardTimer = nullptr;
+  }
   state->timeLabel = nullptr;
   state->dateLabel = nullptr;
 }
 
-void add_weather_shape(lv_obj_t *parent, int x, int y, int width, int height,
-                       lv_color_t color, int radius) {
-  lv_obj_t *shape = lv_obj_create(parent);
-  lv_obj_set_pos(shape, x, y);
-  lv_obj_set_size(shape, width, height);
-  lv_obj_set_style_bg_color(shape, color, 0);
-  lv_obj_set_style_bg_opa(shape, LV_OPA_COVER, 0);
-  lv_obj_set_style_border_width(shape, 0, 0);
-  lv_obj_set_style_radius(shape, radius, 0);
+int completion_percent(const ApiChild &child) {
+  if (child.tasks.empty()) {
+    return -1;
+  }
+
+  uint16_t completedCount = 0;
+  for (const ApiTask &task : child.tasks) {
+    completedCount += task.completed ? 1 : 0;
+  }
+  return static_cast<int>(completedCount * 100 / child.tasks.size());
 }
 
-void make_weather_icon(lv_obj_t *parent) {
-  add_weather_shape(parent, 48, 24, 22, 22, kAmber, LV_RADIUS_CIRCLE);
-  add_weather_shape(parent, 56, 18, 5, 5, kAmber, LV_RADIUS_CIRCLE);
-  add_weather_shape(parent, 74, 29, 5, 5, kAmber, LV_RADIUS_CIRCLE);
-  add_weather_shape(parent, 43, 47, 6, 6, kAmber, LV_RADIUS_CIRCLE);
-  add_weather_shape(parent, 20, 48, 30, 25, kCloud, LV_RADIUS_CIRCLE);
-  add_weather_shape(parent, 37, 39, 36, 34, kCloud, LV_RADIUS_CIRCLE);
-  add_weather_shape(parent, 57, 50, 24, 22, kCloud, LV_RADIUS_CIRCLE);
-  add_weather_shape(parent, 26, 57, 48, 18, kCloud, 9);
-  add_weather_shape(parent, 35, 78, 4, 8, kTeal, LV_RADIUS_CIRCLE);
-  add_weather_shape(parent, 57, 78, 4, 8, kTeal, LV_RADIUS_CIRCLE);
+ChildMood mood_for_percent(int percent) {
+  if (percent < 0) return ChildMood::Neutral;
+  if (percent < 20) return ChildMood::VerySad;
+  if (percent < 40) return ChildMood::Sad;
+  if (percent < 60) return ChildMood::Neutral;
+  if (percent < 80) return ChildMood::Happy;
+  return ChildMood::VeryHappy;
+}
+
+void add_face_eye(lv_obj_t *face, int x, bool closed) {
+  if (closed) {
+    static const lv_point_precise_t closedEyePoints[] = {
+        {0, 8}, {4, 2}, {8, 8}};
+    lv_obj_t *eye = lv_line_create(face);
+    lv_obj_set_pos(eye, x, 13);
+    lv_obj_set_size(eye, 9, 9);
+    lv_line_set_points(eye, closedEyePoints, 3);
+    lv_obj_set_style_line_color(eye, lv_color_hex(0x47342B), 0);
+    lv_obj_set_style_line_width(eye, 2, 0);
+    return;
+  }
+
+  lv_obj_t *eye = lv_obj_create(face);
+  lv_obj_set_pos(eye, x, 17);
+  lv_obj_set_size(eye, 6, 8);
+  lv_obj_set_style_bg_color(eye, lv_color_hex(0x47342B), 0);
+  lv_obj_set_style_bg_opa(eye, LV_OPA_COVER, 0);
+  lv_obj_set_style_border_width(eye, 0, 0);
+  lv_obj_set_style_radius(eye, LV_RADIUS_CIRCLE, 0);
+}
+
+void make_mood_face(lv_obj_t *parent, int percent) {
+  const ChildMood mood = mood_for_percent(percent);
+  const lv_color_t faceColor = mood == ChildMood::VerySad
+                                   ? lv_color_hex(0xF0A6A6)
+                               : mood == ChildMood::Sad
+                                   ? lv_color_hex(0xF4C08A)
+                               : mood == ChildMood::Neutral
+                                   ? lv_color_hex(0xF5D879)
+                               : mood == ChildMood::Happy
+                                   ? lv_color_hex(0xB5DF9B)
+                                   : lv_color_hex(0x83D8B0);
+
+  lv_obj_t *face = lv_obj_create(parent);
+  lv_obj_set_pos(face, 44, 88);
+  lv_obj_set_size(face, 58, 58);
+  lv_obj_set_scrollable(face, false);
+  lv_obj_set_style_bg_color(face, faceColor, 0);
+  lv_obj_set_style_bg_opa(face, LV_OPA_COVER, 0);
+  lv_obj_set_style_border_width(face, 0, 0);
+  lv_obj_set_style_pad_all(face, 0, 0);
+  lv_obj_set_style_radius(face, LV_RADIUS_CIRCLE, 0);
+  add_face_eye(face, 17, mood == ChildMood::VeryHappy);
+  add_face_eye(face, 35, mood == ChildMood::VeryHappy);
+
+  if (mood == ChildMood::VerySad) {
+    for (int x : {11, 42}) {
+      lv_obj_t *tear = lv_obj_create(face);
+      lv_obj_set_pos(tear, x, 28);
+      lv_obj_set_size(tear, 5, 9);
+      lv_obj_set_style_bg_color(tear, lv_color_hex(0x67C9EA), 0);
+      lv_obj_set_style_bg_opa(tear, LV_OPA_COVER, 0);
+      lv_obj_set_style_border_width(tear, 0, 0);
+      lv_obj_set_style_radius(tear, LV_RADIUS_CIRCLE, 0);
+    }
+  }
+
+  static const lv_point_precise_t verySadPoints[] = {
+      {15, 39}, {29, 34}, {43, 39}};
+  static const lv_point_precise_t sadPoints[] = {
+      {16, 38}, {29, 35}, {42, 38}};
+  static const lv_point_precise_t neutralPoints[] = {
+      {17, 38}, {29, 38}, {41, 38}};
+  static const lv_point_precise_t happyPoints[] = {
+      {16, 35}, {29, 42}, {42, 35}};
+  static const lv_point_precise_t veryHappyPoints[] = {
+      {15, 33}, {29, 44}, {43, 33}};
+
+  const lv_point_precise_t *points = verySadPoints;
+  switch (mood) {
+    case ChildMood::Sad:
+      points = sadPoints;
+      break;
+    case ChildMood::Neutral:
+      points = neutralPoints;
+      break;
+    case ChildMood::Happy:
+      points = happyPoints;
+      break;
+    case ChildMood::VeryHappy:
+      points = veryHappyPoints;
+      break;
+    case ChildMood::VerySad:
+      break;
+  }
+
+  if (mood == ChildMood::VeryHappy) {
+    lv_obj_t *mouth = lv_obj_create(face);
+    lv_obj_set_pos(mouth, 18, 31);
+    lv_obj_set_size(mouth, 22, 17);
+    lv_obj_set_style_bg_color(mouth, lv_color_hex(0x47342B), 0);
+    lv_obj_set_style_bg_opa(mouth, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(mouth, 0, 0);
+    lv_obj_set_style_radius(mouth, LV_RADIUS_CIRCLE, 0);
+    lv_obj_t *tongue = lv_obj_create(mouth);
+    lv_obj_set_pos(tongue, 5, 10);
+    lv_obj_set_size(tongue, 12, 5);
+    lv_obj_set_style_bg_color(tongue, lv_color_hex(0xF08E8E), 0);
+    lv_obj_set_style_bg_opa(tongue, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(tongue, 0, 0);
+    lv_obj_set_style_radius(tongue, LV_RADIUS_CIRCLE, 0);
+  } else {
+    lv_obj_t *mouth = lv_line_create(face);
+    lv_obj_set_size(mouth, 58, 58);
+    lv_line_set_points(mouth, points, 3);
+    lv_obj_set_style_line_color(mouth, lv_color_hex(0x47342B), 0);
+    lv_obj_set_style_line_width(mouth, 3, 0);
+  }
+}
+
+void make_child_card(uint8_t index, const ApiChild *child, const char *fallback) {
+  const int x = 10 + index * 154;
+  lv_obj_t *card = make_card(clockState.childrenArea, x, 0, 146, 184, kSurface);
+
+  const char *name = child == nullptr
+                         ? (index == 0 ? "Trẻ 1" : "Trẻ 2")
+                         : child->name.c_str();
+  lv_obj_t *nameLabel = make_label(card, name, 10, 16, kWhite);
+  lv_obj_set_width(nameLabel, 126);
+  lv_label_set_long_mode(nameLabel, LV_LABEL_LONG_DOT);
+
+  if (child == nullptr) {
+    lv_obj_t *message = make_label(card, fallback, 10, 72, kMuted);
+    lv_obj_set_width(message, 126);
+    lv_obj_set_style_text_align(message, LV_TEXT_ALIGN_CENTER, 0);
+    return;
+  }
+
+  char balanceText[20];
+  const int64_t totalStars =
+      static_cast<int64_t>(child->balance) + child->pendingStars;
+  snprintf(balanceText, sizeof(balanceText), "%ld",
+           static_cast<long>(totalStars));
+  lv_obj_t *balanceLabel = make_label(card, balanceText, 10, 40, kTeal);
+  lv_obj_set_width(balanceLabel, 126);
+  lv_obj_set_style_text_align(balanceLabel, LV_TEXT_ALIGN_CENTER, 0);
+  lv_obj_set_style_text_font(balanceLabel, &lv_font_temperature_36, 0);
+
+  lv_obj_t *starsLabel = make_label(card, "Tổng sao", 10, 65, kMuted);
+  lv_obj_set_width(starsLabel, 126);
+  lv_obj_set_style_text_align(starsLabel, LV_TEXT_ALIGN_CENTER, 0);
+
+  make_mood_face(card, completion_percent(*child));
+  char progressText[32];
+  const int percent = completion_percent(*child);
+  if (percent < 0) {
+    snprintf(progressText, sizeof(progressText), "Chưa có việc");
+  } else {
+    snprintf(progressText, sizeof(progressText), "Hôm nay %d%%", percent);
+  }
+  lv_obj_t *progressLabel = make_label(card, progressText, 8, 153, kMuted);
+  lv_obj_set_width(progressLabel, 130);
+  lv_obj_set_style_text_align(progressLabel, LV_TEXT_ALIGN_CENTER, 0);
+}
+
+void refresh_children(lv_timer_t *) {
+  if (clockState.childrenArea == nullptr) {
+    return;
+  }
+
+  lv_obj_clean(clockState.childrenArea);
+  const ApiResult result = api_service_fetch_dashboard();
+  const char *fallback = result.status == ApiStatus::NotConfigured
+                             ? "Cài API trong Cài đặt"
+                             : "Không tải được dữ liệu";
+  for (uint8_t index = 0; index < 2; ++index) {
+    const ApiChild *child = result.ok() && index < result.dashboard.children.size()
+                               ? &result.dashboard.children[index]
+                               : nullptr;
+    make_child_card(index, child, fallback);
+  }
 }
 
 }  // namespace
@@ -115,29 +301,15 @@ void create_home_page(lv_obj_t *parent) {
   update_clock(nullptr);
   clockState.timer = lv_timer_create(update_clock, 1000, &clockState);
 
-  lv_obj_t *weatherCard = make_card(parent, 12, 202, 296, 184, kSurface);
-  make_weather_icon(weatherCard);
-  make_label(weatherCard, "Có mây, mưa nhẹ", 16, 88, kMuted);
-
-  lv_obj_t *temperature = make_label(weatherCard, "26°C", 14, 111, kWhite);
-  lv_obj_set_style_text_font(temperature, &lv_font_temperature_36, 0);
-  make_label(weatherCard, "Đà Nẵng", 18, 157, kMuted);
-
-  lv_obj_t *humidityIcon = lv_label_create(weatherCard);
-  lv_label_set_text(humidityIcon, LV_SYMBOL_TINT);
-  lv_obj_set_pos(humidityIcon, 151, 34);
-  lv_obj_set_style_text_font(humidityIcon, LV_FONT_DEFAULT, 0);
-  lv_obj_set_style_text_color(humidityIcon, kTeal, 0);
-  make_label(weatherCard, "Độ ẩm: 75%", 173, 33, kInk);
-
-  lv_obj_t *aqiIcon = lv_label_create(weatherCard);
-  lv_label_set_text(aqiIcon, LV_SYMBOL_OK);
-  lv_obj_set_pos(aqiIcon, 151, 69);
-  lv_obj_set_style_text_font(aqiIcon, LV_FONT_DEFAULT, 0);
-  lv_obj_set_style_text_color(aqiIcon, kGreen, 0);
-  make_label(weatherCard, "AQI: 42 (Tốt)", 173, 68, kInk);
-  make_label(weatherCard, "24° / 31°", 173, 111, kWhite);
-  make_label(weatherCard, "Dự báo hôm nay", 173, 139, kMuted);
+  clockState.childrenArea = lv_obj_create(parent);
+  lv_obj_set_pos(clockState.childrenArea, 0, 202);
+  lv_obj_set_size(clockState.childrenArea, 320, 184);
+  lv_obj_set_scrollable(clockState.childrenArea, false);
+  lv_obj_set_style_bg_opa(clockState.childrenArea, LV_OPA_TRANSP, 0);
+  lv_obj_set_style_border_width(clockState.childrenArea, 0, 0);
+  lv_obj_set_style_pad_all(clockState.childrenArea, 0, 0);
+  refresh_children(nullptr);
+  clockState.dashboardTimer = lv_timer_create(refresh_children, 60000, nullptr);
 }
 
 }  // namespace BonbaUi

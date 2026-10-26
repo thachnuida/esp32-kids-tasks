@@ -1,0 +1,466 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Store } from '../src/store.js';
+import { createApp } from '../src/app.js';
+import { localDate, nextMidnight, validDate, weekStart } from '../src/time.js';
+
+const password = 'test-parent-password-123';
+const apiKey = 'test-device-key-at-least-24-characters';
+
+async function fixture(t, initial = '2026-10-25T16:59:59Z') {
+  let now = new Date(initial);
+  const store = new Store(':memory:', () => now);
+  const app = createApp({ store, parentPassword: password, deviceApiKey: apiKey,
+    logger: { error: error => assert.fail(`Unexpected server error: ${error.stack}`) } });
+  store.maintain();
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(async () => {
+    await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+    store.close();
+  });
+  const base = `http://127.0.0.1:${server.address().port}`;
+  let cookie = '';
+  async function request(path, { method = 'GET', body, device = false, auth = true, csrf = true } = {}) {
+    const response = await fetch(`${base}/api${path}`, {
+      method, headers: {
+        'Content-Type': 'application/json',
+        ...(csrf ? { 'X-Requested-With': 'Bonba' } : {}),
+        ...(auth && cookie ? { Cookie: cookie } : {}),
+        ...(device ? { Authorization: `Bearer ${apiKey}` } : {}),
+      },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+    const json = await response.json();
+    return { status: response.status, body: json, headers: response.headers };
+  }
+  const login = await request('/login', { method: 'POST', body: { password } });
+  assert.equal(login.status, 200);
+  cookie = login.headers.get('set-cookie').split(';')[0];
+  async function child(name = 'Bé An') {
+    const result = await request('/children', { method: 'POST', body: { name } });
+    assert.equal(result.status, 201);
+    return result.body.id;
+  }
+  async function task(childId, stars = 5, date = store.today()) {
+    const result = await request(`/children/${childId}/tasks`, { method: 'POST', body: { title: 'Đọc sách', stars, date, time: '19:00' } });
+    assert.equal(result.status, 201);
+    return result.body;
+  }
+  return { store, request, child, task, base, setNow: value => { now = new Date(value); } };
+}
+
+test('Vietnam date, Monday boundary and midnight calculation', () => {
+  assert.equal(localDate(new Date('2026-10-25T16:59:59Z')), '2026-10-25');
+  assert.equal(localDate(new Date('2026-10-25T17:00:00Z')), '2026-10-26');
+  assert.equal(weekStart('2026-10-25'), '2026-10-19');
+  assert.equal(weekStart('2026-10-26'), '2026-10-26');
+  assert.equal(nextMidnight(new Date('2026-10-25T16:59:59Z')).toISOString(), '2026-10-25T17:00:00.000Z');
+  assert.equal(validDate('2026-02-30'), false);
+  assert.equal(validDate('2028-02-29'), true);
+});
+
+test('bonus stars are immediately spendable, logged, and not re-awarded during weekly settlement', async t => {
+  const f = await fixture(t);
+  const childId = await f.child();
+  const task = await f.task(childId, 3);
+  await f.request(`/tasks/${task.id}`, { method: 'PATCH', body: { completed: true } });
+  const result = await f.request(`/children/${childId}/bonuses`, {
+    method: 'POST', body: { amount: 10, reason: 'Giúp đỡ em', request_id: 'bonus-one' },
+  });
+  assert.equal(result.status, 201);
+  assert.equal(result.body.balance, 10);
+  assert.equal(result.body.bonus.amount, 10);
+  const snapshot = (await f.request('/device/dashboard', { device: true })).body;
+  assert.equal(snapshot.children[0].balance, 10);
+  assert.equal(snapshot.children[0].pending_stars, 3);
+  const history = (await f.request(`/children/${childId}/history`)).body;
+  assert.equal(history.ledger[0].kind, 'bonus');
+  assert.equal(history.ledger[0].description, 'Thưởng đặc biệt: Giúp đỡ em');
+  assert.equal(history.ledger[0].amount, 10);
+  const rewardId = (await f.request('/rewards', { method: 'POST', body: { title: 'Quà', cost: 8 } })).body.id;
+  assert.equal((await f.request(`/children/${childId}/redemptions`, {
+    method: 'POST', body: { reward_id: rewardId, request_id: 'redeem-bonus' },
+  })).status, 201);
+  assert.equal(f.store.balance(childId), 2);
+  f.setNow('2026-10-25T17:00:00Z');
+  f.store.maintain();
+  f.store.maintain();
+  assert.equal(f.store.balance(childId), 5);
+});
+
+test('bonus retries credit once and request IDs cannot be reused for different data', async t => {
+  const f = await fixture(t);
+  const childId = await f.child();
+  const otherId = await f.child('Bé Bình');
+  const body = { amount: 7, reason: 'Thưởng đặc biệt', request_id: 'bonus-retry' };
+  const send = (data = body, target = childId) => f.request(`/children/${target}/bonuses`, { method: 'POST', body: data });
+  const results = await Promise.all([send(), send()]);
+  assert.deepEqual(results.map(result => result.status), [201, 201]);
+  assert.equal(results[0].body.bonus.id, results[1].body.bonus.id);
+  assert.equal(f.store.balance(childId), 7);
+  assert.equal(f.store.get("SELECT COUNT(*) AS n FROM ledger WHERE kind='bonus'").n, 1);
+  for (const changes of [{ amount: 8 }, { reason: 'Khác' }]) {
+    assert.equal((await send({ ...body, ...changes })).status, 409);
+  }
+  assert.equal((await send(body, otherId)).status, 409);
+  await f.request(`/children/${childId}`, { method: 'PUT', body: { name: 'An', active: false } });
+  assert.equal((await send({ ...body, request_id: 'bonus-hidden-child' })).status, 201);
+  assert.equal(f.store.balance(childId), 14);
+});
+
+test('bonus endpoint requires parent authentication and validates amount, reason and request ID', async t => {
+  const f = await fixture(t);
+  const childId = await f.child();
+  const path = `/children/${childId}/bonuses`;
+  const body = { amount: 5, reason: 'Ngoan', request_id: 'valid-bonus' };
+  for (const amount of [0, -1, 1.5, '5', null, 1000001]) {
+    assert.equal((await f.request(path, { method: 'POST', body: { ...body, amount } })).status, 400);
+  }
+  for (const changes of [{ reason: '' }, { reason: ' '.repeat(5) }, { reason: 'a'.repeat(161) }, { request_id: '' }]) {
+    assert.equal((await f.request(path, { method: 'POST', body: { ...body, ...changes } })).status, 400);
+  }
+  assert.equal((await f.request(path, { method: 'POST', body, auth: false, device: true })).status, 401);
+  assert.equal((await f.request(path, { method: 'POST', body, csrf: false })).status, 403);
+  assert.equal((await f.request('/children/999999/bonuses', { method: 'POST', body })).status, 404);
+  assert.equal(f.store.balance(childId), 0);
+  assert.equal((await f.request(path, { method: 'POST', body: { ...body, amount: 1000000 } })).status, 201);
+  assert.equal(f.store.balance(childId), 1000000);
+});
+
+test('parent applies current matching templates to an already-generated empty day without duplicates', async t => {
+  const f = await fixture(t, '2026-10-26T01:00:00Z');
+  const childId = await f.child();
+  const otherChild = await f.child('Bé Bình');
+  for (const [target, title, weekdays, active] of [
+    [childId, 'Đọc sách', [1], true],
+    [childId, 'Việc thứ Ba', [2], true],
+    [childId, 'Mẫu tạm dừng', [1], false],
+    [otherChild, 'Việc trẻ khác', [1], true],
+  ]) {
+    assert.equal((await f.request(`/children/${target}/templates`, {
+      method: 'POST', body: { title, stars: 4, time: '19:00', weekdays, active },
+    })).status, 201);
+  }
+  const path = `/children/${childId}/tasks/apply-templates`;
+  const request = () => f.request(path, { method: 'POST', body: { date: '2026-10-26' } });
+  assert.deepEqual((await f.request(`/children/${childId}/tasks?date=2026-10-26`)).body, []);
+  const results = await Promise.all([request(), request()]);
+  assert.deepEqual(results.map(result => result.status).sort(), [201, 409]);
+  const created = results.find(result => result.status === 201).body;
+  assert.equal(created.length, 1);
+  assert.equal(created[0].title, 'Đọc sách');
+  assert.equal(created[0].stars, 4);
+  assert.equal(created[0].time, '19:00');
+  assert.equal(created[0].completed, 0);
+  assert.equal((await f.request('/device/dashboard', { device: true })).body.children[0].tasks.length, 1);
+  await f.request(`/tasks/${created[0].id}`, { method: 'DELETE', body: {} });
+  const reapplied = await request();
+  assert.equal(reapplied.status, 201);
+  assert.notEqual(reapplied.body[0].id, created[0].id);
+  assert.equal(reapplied.body[0].completed, 0);
+});
+
+test('applying templates reports missing matches and validates date, child and parent authentication', async t => {
+  const f = await fixture(t);
+  const childId = await f.child();
+  const path = `/children/${childId}/tasks/apply-templates`;
+  assert.equal((await f.request(path, { method: 'POST', body: { date: '2026-10-25' } })).status, 409);
+  assert.equal((await f.request(path, { method: 'POST', body: { date: '2026-02-30' } })).status, 400);
+  assert.equal((await f.request(path, { method: 'POST', body: { date: '2026-10-25' }, auth: false, device: true })).status, 401);
+  assert.equal((await f.request(path, { method: 'POST', body: { date: '2026-10-25' }, csrf: false })).status, 403);
+  assert.equal((await f.request('/children/99999/tasks/apply-templates', {
+    method: 'POST', body: { date: '2026-10-25' },
+  })).status, 404);
+  await f.task(childId);
+  assert.equal((await f.request(path, { method: 'POST', body: { date: '2026-10-25' } })).status, 409);
+});
+
+test('applying templates to a past settled empty day starts incomplete and corrections still credit once', async t => {
+  const f = await fixture(t, '2026-11-02T01:00:00Z');
+  const childId = await f.child();
+  await f.request(`/children/${childId}/tasks?date=2026-10-26`);
+  await f.request(`/children/${childId}/templates`, {
+    method: 'POST', body: { title: 'Đọc sách', stars: 6, weekdays: [1] },
+  });
+  const applied = await f.request(`/children/${childId}/tasks/apply-templates`, {
+    method: 'POST', body: { date: '2026-10-26' },
+  });
+  assert.equal(applied.status, 201);
+  assert.equal(f.store.balance(childId), 0);
+  const taskId = applied.body[0].id;
+  await f.request(`/tasks/${taskId}`, { method: 'PATCH', body: { completed: true } });
+  assert.equal(f.store.balance(childId), 6);
+  f.store.maintain();
+  assert.equal(f.store.balance(childId), 6);
+});
+
+test('aggregate device API includes all active children, tasks, rewards and weekly totals', async t => {
+  const f = await fixture(t);
+  const a = await f.child();
+  const b = await f.child('Bé Bình');
+  const task = await f.task(a, 7);
+  await f.task(b, 3);
+  await f.request('/rewards', { method: 'POST', body: { title: 'Đi công viên', cost: 10 } });
+  const completed = await f.request(`/device/tasks/${task.id}`, { method: 'PATCH', device: true, body: { completed: true } });
+  assert.equal(completed.status, 200);
+  const result = await f.request('/device/dashboard', { device: true, auth: false });
+  assert.equal(result.status, 200);
+  assert.equal(result.body.date, '2026-10-25');
+  assert.equal(result.body.children.length, 2);
+  assert.equal(result.body.children[0].tasks.length, 1);
+  assert.equal(result.body.children[1].tasks.length, 1);
+  assert.equal(result.body.children[0].pending_stars, 7);
+  assert.equal(result.body.children[0].balance, 0);
+  assert.equal(result.body.rewards[0].cost, 10);
+  assert.equal(result.body.next_settlement_at, '2026-10-25T17:00:00.000Z');
+});
+
+test('device can update tasks in the current week through today, but not previous weeks or future days', async t => {
+  const f = await fixture(t);
+  const childId = await f.child();
+  const thisWeek = '2026-10-20';
+  const oldTask = await f.task(childId, 4, thisWeek);
+  const previousWeekTask = await f.task(childId, 2, '2026-10-18');
+  const futureTask = await f.task(childId, 3, '2026-10-26');
+
+  const snapshot = await f.request(`/device/dashboard?date=${thisWeek}`, {
+    device: true, auth: false,
+  });
+  assert.equal(snapshot.status, 200);
+  assert.equal(snapshot.body.date, thisWeek);
+  assert.equal(snapshot.body.children[0].tasks[0].id, oldTask.id);
+
+  const update = await f.request(`/device/tasks/${oldTask.id}`, {
+    method: 'PATCH', device: true, auth: false, body: { completed: true },
+  });
+  assert.equal(update.status, 200);
+
+  const previousWeekUpdate = await f.request(`/device/tasks/${previousWeekTask.id}`, {
+    method: 'PATCH', device: true, auth: false, body: { completed: true },
+  });
+  assert.equal(previousWeekUpdate.status, 409);
+
+  const futureUpdate = await f.request(`/device/tasks/${futureTask.id}`, {
+    method: 'PATCH', device: true, auth: false, body: { completed: true },
+  });
+  assert.equal(futureUpdate.status, 409);
+
+  const futureSnapshot = await f.request('/device/dashboard?date=2026-10-26', {
+    device: true, auth: false,
+  });
+  assert.equal(futureSnapshot.status, 400);
+
+  const previousWeekSnapshot = await f.request('/device/dashboard?date=2026-10-18', {
+    device: true, auth: false,
+  });
+  assert.equal(previousWeekSnapshot.status, 400);
+
+  const invalidDate = await f.request('/device/dashboard?date=2026-02-30', {
+    device: true, auth: false,
+  });
+  assert.equal(invalidDate.status, 400);
+});
+
+test('Monday 00:00 settles once, and corrected past tasks allow negative balance', async t => {
+  const f = await fixture(t);
+  const childId = await f.child();
+  const task = await f.task(childId, 10);
+  await f.request(`/tasks/${task.id}`, { method: 'PATCH', body: { completed: true } });
+  await f.request(`/tasks/${task.id}`, { method: 'PATCH', body: { completed: true } });
+  assert.equal(f.store.balance(childId), 0);
+  f.setNow('2026-10-25T17:00:00Z');
+  await f.request('/device/dashboard', { device: true });
+  assert.equal(f.store.balance(childId), 10);
+  await f.request('/device/dashboard', { device: true });
+  assert.equal(f.store.balance(childId), 10);
+  const reward = await f.request('/rewards', { method: 'POST', body: { title: 'Quà', cost: 8 } });
+  const redeem = await f.request(`/children/${childId}/redemptions`, {
+    method: 'POST', body: { reward_id: reward.body.id, request_id: 'unique-redemption-1' },
+  });
+  assert.equal(redeem.status, 201);
+  assert.equal(f.store.balance(childId), 2);
+  const retry = await f.request(`/children/${childId}/redemptions`, {
+    method: 'POST', body: { reward_id: reward.body.id, request_id: 'unique-redemption-1' },
+  });
+  assert.equal(retry.body.id, redeem.body.id);
+  assert.equal(f.store.balance(childId), 2);
+  await f.request(`/tasks/${task.id}`, { method: 'PATCH', body: { completed: false } });
+  assert.equal(f.store.balance(childId), -8);
+  await f.request(`/tasks/${task.id}`, { method: 'PATCH', body: { completed: true, stars: 12 } });
+  assert.equal(f.store.balance(childId), 4);
+  await f.request(`/tasks/${task.id}`, { method: 'DELETE', body: {} });
+  assert.equal(f.store.balance(childId), -8);
+  assert.equal(f.store.get('SELECT COUNT(*) AS n FROM ledger WHERE kind=?', 'weekly').n, 1);
+});
+
+test('recurring tasks are generated once, use weekdays, preserve daily overrides and do not resurrect deleted tasks', async t => {
+  const f = await fixture(t, '2026-10-25T10:00:00Z');
+  const childId = await f.child();
+  const result = await f.request(`/children/${childId}/templates`, {
+    method: 'POST', body: { title: 'Đánh răng', stars: 2, weekdays: [1, 3, 5], time: '07:00' },
+  });
+  assert.equal(result.status, 201);
+  f.setNow('2026-10-25T17:00:00Z');
+  const monday = await f.request('/device/dashboard', { device: true });
+  const task = monday.body.children[0].tasks[0];
+  assert.equal(task.title, 'Đánh răng');
+  await f.request(`/tasks/${task.id}`, { method: 'PATCH', body: { title: 'Đánh răng kỹ', stars: 3 } });
+  await f.request(`/templates/${result.body.id}`, {
+    method: 'PUT', body: { title: 'Mẫu mới', stars: 5, weekdays: [1, 3, 5], time: '08:00', active: true },
+  });
+  const sameDay = await f.request('/device/dashboard', { device: true });
+  assert.equal(sameDay.body.children[0].tasks.length, 1);
+  assert.equal(sameDay.body.children[0].tasks[0].title, 'Đánh răng kỹ');
+  await f.request(`/tasks/${task.id}`, { method: 'DELETE', body: {} });
+  const deleted = await f.request('/device/dashboard', { device: true });
+  assert.equal(deleted.body.children[0].tasks.length, 0);
+  f.setNow('2026-10-26T17:00:00Z');
+  assert.equal((await f.request('/device/dashboard', { device: true })).body.children[0].tasks.length, 0);
+  f.setNow('2026-10-27T17:00:00Z');
+  const wednesday = await f.request('/device/dashboard', { device: true });
+  assert.equal(wednesday.body.children[0].tasks[0].title, 'Mẫu mới');
+  assert.equal(wednesday.body.children[0].tasks[0].stars, 5);
+});
+
+test('offline catch-up settles all existing past weeks without fabricating missed days', async t => {
+  const f = await fixture(t, '2026-10-12T01:00:00Z');
+  const childId = await f.child();
+  const first = await f.task(childId, 4);
+  await f.request(`/tasks/${first.id}`, { method: 'PATCH', body: { completed: true } });
+  const second = await f.task(childId, 6, '2026-10-20');
+  await f.request(`/tasks/${second.id}`, { method: 'PATCH', body: { completed: true } });
+  f.setNow('2026-11-04T01:00:00Z');
+  const result = await f.request('/device/dashboard', { device: true });
+  assert.equal(result.body.children[0].balance, 10);
+  assert.equal(result.body.children[0].pending_stars, 0);
+  assert.equal(f.store.get('SELECT COUNT(*) AS n FROM generated_days').n, 3);
+});
+
+test('past day created after settlement is correctly credited when completed', async t => {
+  const f = await fixture(t, '2026-11-02T01:00:00Z');
+  const childId = await f.child();
+  const task = await f.task(childId, 3, '2026-10-20');
+  await f.request(`/tasks/${task.id}`, { method: 'PATCH', body: { completed: true } });
+  assert.equal(f.store.balance(childId), 3);
+  await f.request(`/tasks/${task.id}`, { method: 'PATCH', body: { stars: 8 } });
+  assert.equal(f.store.balance(childId), 8);
+});
+
+test('credentials, CSRF, logout and device write scope are enforced', async t => {
+  const f = await fixture(t);
+  const childId = await f.child();
+  const old = await f.task(childId, 2, '2026-10-24');
+  const today = await f.task(childId);
+  assert.equal((await f.request('/dashboard', { auth: false })).status, 401);
+  assert.equal((await f.request('/device/dashboard', { auth: false })).status, 401);
+  assert.equal((await f.request('/children', { method: 'POST', body: { name: 'X' }, csrf: false })).status, 403);
+  assert.equal((await f.request('/login', { method: 'POST', body: { password: 'wrong' }, auth: false })).status, 401);
+  assert.equal((await f.request(`/device/tasks/${old.id}`, { method: 'PATCH', device: true, body: { completed: true } })).status, 200);
+  assert.equal((await f.request(`/device/tasks/${today.id}`, { method: 'PATCH', device: true, body: { completed: true, stars: 100 } })).status, 400);
+  assert.equal((await f.request('/children', { method: 'POST', device: true, auth: false, body: { name: 'X' } })).status, 401);
+  assert.equal((await f.request('/logout', { method: 'POST', body: {} })).status, 200);
+  assert.equal((await f.request('/dashboard')).status, 401);
+});
+
+test('invalid input is rejected, SQL values are bound, and archived children remain manageable', async t => {
+  const f = await fixture(t);
+  const childId = await f.child("An'); DROP TABLE tasks; --");
+  const invalidBodies = [
+    { title: '', stars: 1, date: '2026-10-25' },
+    { title: 'X', stars: -1, date: '2026-10-25' },
+    { title: 'X', stars: 1.5, date: '2026-10-25' },
+    { title: 'X', stars: 1, date: '2026-02-30' },
+    { title: 'X', stars: 1, date: '2026-10-25', time: '25:00' },
+  ];
+  for (const body of invalidBodies) {
+    assert.equal((await f.request(`/children/${childId}/tasks`, { method: 'POST', body })).status, 400);
+  }
+  assert.equal((await f.request(`/children/${childId}/templates`, {
+    method: 'POST', body: { title: 'X', stars: 1, weekdays: [1, 1] },
+  })).status, 400);
+  const task = await f.task(childId);
+  assert.equal((await f.request(`/tasks/${task.id}`, { method: 'PATCH', body: { completed: 'true' } })).status, 400);
+  await f.request(`/children/${childId}`, { method: 'PUT', body: { name: 'An', active: false } });
+  assert.equal((await f.request('/device/dashboard', { device: true })).body.children.length, 0);
+  assert.equal((await f.request('/dashboard')).body.all_children.length, 1);
+  assert.equal((await f.request(`/device/tasks/${task.id}`, { method: 'PATCH', device: true, body: { completed: true } })).status, 409);
+});
+
+test('redemptions reject pending stars, insufficient funds and conflicting request IDs', async t => {
+  const f = await fixture(t);
+  const childId = await f.child();
+  const task = await f.task(childId, 10);
+  await f.request(`/tasks/${task.id}`, { method: 'PATCH', body: { completed: true } });
+  const reward = (await f.request('/rewards', { method: 'POST', body: { title: 'Sách', cost: 7 } })).body.id;
+  const redeem = requestId => f.request(`/children/${childId}/redemptions`, {
+    method: 'POST', body: { reward_id: reward, request_id: requestId },
+  });
+  assert.equal((await redeem('one')).status, 409);
+  f.setNow('2026-10-25T17:00:00Z');
+  const concurrent = await Promise.all([redeem('one'), redeem('two')]);
+  assert.deepEqual(concurrent.map(item => item.status).sort(), [201, 409]);
+  assert.equal(f.store.balance(childId), 3);
+  const another = await f.child('Bé B');
+  const conflict = await f.request(`/children/${another}/redemptions`, {
+    method: 'POST', body: { reward_id: reward, request_id: 'one' },
+  });
+  assert.equal(conflict.status, 409);
+});
+
+test('database, sessions and settled balances survive reopening', () => {
+  const folder = mkdtempSync(join(tmpdir(), 'bonba-test-'));
+  const filename = join(folder, 'state.sqlite');
+  let store;
+  try {
+    store = new Store(filename, () => new Date('2026-10-25T01:00:00Z'));
+    store.run('INSERT INTO children(name) VALUES(?)', 'An');
+    const task = store.addTask(1, '2026-10-25', { title: 'Đọc sách', stars: 9, time: '' });
+    store.editTask(task.id, { completed: 1 });
+    store.run('INSERT INTO sessions(token_hash,expires_at) VALUES(?,?)', 'test-hash', Date.now() + 10000);
+    store.close();
+    store = new Store(filename, () => new Date('2026-10-26T01:00:00Z'));
+    store.maintain();
+    assert.equal(store.balance(1), 9);
+    assert.equal(store.get('SELECT COUNT(*) AS n FROM sessions').n, 1);
+    store.close();
+    store = new Store(filename, () => new Date('2026-10-27T01:00:00Z'));
+    store.maintain();
+    assert.equal(store.balance(1), 9);
+  } finally {
+    store?.close();
+    rmSync(folder, { recursive: true });
+  }
+});
+
+test('login throttling, cookie attributes and static UI headers', async t => {
+  const f = await fixture(t);
+  const login = await f.request('/login', { method: 'POST', body: { password } });
+  assert.match(login.headers.get('set-cookie'), /HttpOnly/);
+  assert.match(login.headers.get('set-cookie'), /SameSite=Strict/);
+  for (let i = 0; i < 10; i++) {
+    assert.equal((await f.request('/login', { method: 'POST', body: { password: 'wrong' } })).status, 401);
+  }
+  assert.equal((await f.request('/login', { method: 'POST', body: { password } })).status, 429);
+  const page = await fetch(f.base);
+  assert.equal(page.status, 200);
+  assert.match(page.headers.get('content-security-policy'), /frame-ancestors 'none'/);
+  assert.match(await page.text(), /Góc của cha mẹ/);
+});
+
+test('new inactive children and rewards stay hidden from devices', async t => {
+  const f = await fixture(t);
+  const child = await f.request('/children', { method: 'POST', body: { name: 'Bé An', active: false } });
+  assert.equal(child.body.active, 0);
+  await f.request('/rewards', { method: 'POST', body: { title: 'Quà chưa mở', cost: 5, active: false } });
+  const device = await f.request('/device/dashboard', { device: true });
+  assert.deepEqual(device.body.children, []);
+  assert.deepEqual(device.body.rewards, []);
+  const parent = await f.request('/dashboard');
+  assert.equal(parent.body.all_rewards.length, 1);
+  assert.equal(parent.body.all_children[0].balance, 0);
+});

@@ -2,6 +2,7 @@
 
 #include <WiFi.h>
 
+#include "../services/api_service.h"
 #include "../services/wifi_service.h"
 #include "../ui/ui_common.h"
 
@@ -12,15 +13,21 @@ namespace {
 
 struct SettingsState {
   lv_obj_t *root = nullptr;
+  lv_obj_t *wifiPane = nullptr;
+  lv_obj_t *apiPane = nullptr;
   lv_obj_t *networkList = nullptr;
   lv_obj_t *passwordInput = nullptr;
+  lv_obj_t *apiUrlInput = nullptr;
+  lv_obj_t *apiKeyInput = nullptr;
   lv_obj_t *keyboard = nullptr;
   lv_obj_t *statusLabel = nullptr;
+  lv_obj_t *apiStatusLabel = nullptr;
   lv_timer_t *scanTimer = nullptr;
   lv_timer_t *connectTimer = nullptr;
   uint32_t connectStarted = 0;
   uint8_t scanAttempts = 0;
   bool hasNetworks = false;
+  bool connectWhenKeyboardReady = false;
 };
 
 SettingsState state;
@@ -64,6 +71,7 @@ void on_page_deleted(lv_event_t *event) {
   }
   pageState->root = nullptr;
   pageState->statusLabel = nullptr;
+  pageState->apiStatusLabel = nullptr;
 }
 
 void poll_scan(lv_timer_t *timer) {
@@ -143,12 +151,55 @@ void on_scan_clicked(lv_event_t *event) {
   pageState->scanTimer = lv_timer_create(poll_scan, 500, pageState);
 }
 
-void on_password_focused(lv_event_t *event) {
+void set_settings_pane(bool showApi) {
+  lv_obj_set_hidden(state.wifiPane, showApi);
+  lv_obj_set_hidden(state.apiPane, !showApi);
+  lv_obj_set_hidden(state.keyboard, true);
+  lv_keyboard_set_textarea(state.keyboard, nullptr);
+}
+
+void on_settings_tab(lv_event_t *event) {
+  const bool showApi = reinterpret_cast<uintptr_t>(
+                           lv_event_get_user_data(event)) != 0;
+  set_settings_pane(showApi);
+}
+
+void on_text_focused(lv_event_t *event) {
   SettingsState *pageState =
       static_cast<SettingsState *>(lv_event_get_user_data(event));
+  lv_obj_t *input = static_cast<lv_obj_t *>(lv_event_get_target(event));
+  pageState->connectWhenKeyboardReady = input == pageState->passwordInput;
   lv_keyboard_set_textarea(pageState->keyboard,
-                           static_cast<lv_obj_t *>(lv_event_get_target(event)));
+                           input);
   lv_obj_set_hidden(pageState->keyboard, false);
+}
+
+void on_api_save_clicked(lv_event_t *event) {
+  SettingsState *pageState =
+      static_cast<SettingsState *>(lv_event_get_user_data(event));
+  String error;
+  if (!api_service_save_settings(lv_textarea_get_text(pageState->apiUrlInput),
+                                 lv_textarea_get_text(pageState->apiKeyInput),
+                                 error)) {
+    lv_label_set_text(pageState->apiStatusLabel, error.c_str());
+    lv_obj_set_style_text_color(pageState->apiStatusLabel, kCoral, 0);
+    return;
+  }
+
+  lv_label_set_text(pageState->apiStatusLabel, "Đã lưu, đang kiểm tra server...");
+  lv_obj_set_style_text_color(pageState->apiStatusLabel, kTeal, 0);
+  const ApiResult result = api_service_fetch_dashboard();
+  lv_textarea_set_text(pageState->apiKeyInput, "");
+  if (result.ok()) {
+    char status[48];
+    snprintf(status, sizeof(status), "Kết nối OK · %u trẻ",
+             static_cast<unsigned>(result.dashboard.children.size()));
+    lv_label_set_text(pageState->apiStatusLabel, status);
+    lv_obj_set_style_text_color(pageState->apiStatusLabel, kGreen, 0);
+  } else {
+    lv_label_set_text(pageState->apiStatusLabel, result.message.c_str());
+    lv_obj_set_style_text_color(pageState->apiStatusLabel, kAmber, 0);
+  }
 }
 
 void poll_connection(lv_timer_t *timer);
@@ -202,9 +253,10 @@ void on_keyboard_event(lv_event_t *event) {
   if (code == LV_EVENT_READY || code == LV_EVENT_CANCEL) {
     lv_obj_set_hidden(state.keyboard, true);
     lv_keyboard_set_textarea(state.keyboard, nullptr);
-    if (code == LV_EVENT_READY) {
+    if (code == LV_EVENT_READY && state.connectWhenKeyboardReady) {
       begin_connection(&state);
     }
+    state.connectWhenKeyboardReady = false;
   }
 }
 
@@ -232,12 +284,36 @@ void create_settings_page(lv_obj_t *parent) {
   lv_obj_set_style_pad_all(state.root, 0, 0);
   lv_obj_add_event_cb(state.root, on_page_deleted, LV_EVENT_DELETE, &state);
 
-  make_label(state.root, "Kết nối Wi-Fi", 12, 8, kWhite);
-  state.statusLabel = make_label(state.root, "Chưa kết nối", 12, 34, kMuted);
+  lv_obj_t *wifiTab = make_button(state.root, "Wi-Fi", 12, 4, 144, kTeal);
+  lv_obj_add_event_cb(wifiTab, on_settings_tab, LV_EVENT_CLICKED,
+                      reinterpret_cast<void *>(static_cast<uintptr_t>(0)));
+  lv_obj_t *apiTab = make_button(state.root, "API server", 164, 4, 144, kSurface);
+  lv_obj_add_event_cb(apiTab, on_settings_tab, LV_EVENT_CLICKED,
+                      reinterpret_cast<void *>(static_cast<uintptr_t>(1)));
 
-  make_label(state.root, "Mạng khả dụng", 12, 66, kMuted);
-  state.networkList = lv_dropdown_create(state.root);
-  lv_obj_set_pos(state.networkList, 12, 88);
+  state.wifiPane = lv_obj_create(state.root);
+  lv_obj_set_pos(state.wifiPane, 0, 50);
+  lv_obj_set_size(state.wifiPane, 320, 205);
+  lv_obj_set_scrollable(state.wifiPane, false);
+  lv_obj_set_style_bg_opa(state.wifiPane, LV_OPA_TRANSP, 0);
+  lv_obj_set_style_border_width(state.wifiPane, 0, 0);
+  lv_obj_set_style_pad_all(state.wifiPane, 0, 0);
+
+  state.apiPane = lv_obj_create(state.root);
+  lv_obj_set_pos(state.apiPane, 0, 50);
+  lv_obj_set_size(state.apiPane, 320, 205);
+  lv_obj_set_scrollable(state.apiPane, false);
+  lv_obj_set_style_bg_opa(state.apiPane, LV_OPA_TRANSP, 0);
+  lv_obj_set_style_border_width(state.apiPane, 0, 0);
+  lv_obj_set_style_pad_all(state.apiPane, 0, 0);
+  lv_obj_set_hidden(state.apiPane, true);
+
+  make_label(state.wifiPane, "Kết nối Wi-Fi", 12, 0, kWhite);
+  state.statusLabel = make_label(state.wifiPane, "Chưa kết nối", 12, 26, kMuted);
+
+  make_label(state.wifiPane, "Mạng khả dụng", 12, 58, kMuted);
+  state.networkList = lv_dropdown_create(state.wifiPane);
+  lv_obj_set_pos(state.networkList, 12, 80);
   lv_obj_set_size(state.networkList, 218, 40);
   lv_dropdown_set_options(state.networkList, "Nhấn Quét để chọn mạng");
   lv_obj_set_style_text_font(state.networkList, &lv_font_vietnamese_14, 0);
@@ -246,12 +322,12 @@ void create_settings_page(lv_obj_t *parent) {
   lv_obj_set_style_border_color(state.networkList, kLine, 0);
   lv_obj_set_style_radius(state.networkList, 8, 0);
 
-  lv_obj_t *scanButton = make_button(state.root, "Quét", 238, 88, 70, kSurface);
+  lv_obj_t *scanButton = make_button(state.wifiPane, "Quét", 238, 80, 70, kSurface);
   lv_obj_add_event_cb(scanButton, on_scan_clicked, LV_EVENT_CLICKED, &state);
 
-  make_label(state.root, "Mật khẩu", 12, 140, kMuted);
-  state.passwordInput = lv_textarea_create(state.root);
-  lv_obj_set_pos(state.passwordInput, 12, 162);
+  make_label(state.wifiPane, "Mật khẩu", 12, 130, kMuted);
+  state.passwordInput = lv_textarea_create(state.wifiPane);
+  lv_obj_set_pos(state.passwordInput, 12, 152);
   lv_obj_set_size(state.passwordInput, 296, 40);
   lv_textarea_set_one_line(state.passwordInput, true);
   lv_textarea_set_password_mode(state.passwordInput, false);
@@ -261,16 +337,60 @@ void create_settings_page(lv_obj_t *parent) {
   lv_obj_set_style_text_color(state.passwordInput, kWhite, 0);
   lv_obj_set_style_border_color(state.passwordInput, kLine, 0);
   lv_obj_set_style_radius(state.passwordInput, 8, 0);
-  lv_obj_add_event_cb(state.passwordInput, on_password_focused, LV_EVENT_FOCUSED,
+    lv_obj_add_event_cb(state.passwordInput, on_text_focused, LV_EVENT_FOCUSED,
                       &state);
 
   lv_obj_t *connectButton =
-      make_button(state.root, "Kết nối", 12, 216, 144, kTeal);
+      make_button(state.wifiPane, "Kết nối", 12, 202, 144, kTeal);
   lv_obj_add_event_cb(connectButton, on_connect_clicked, LV_EVENT_CLICKED, &state);
   lv_obj_t *disconnectButton =
-      make_button(state.root, "Ngắt kết nối", 164, 216, 144, kSurface);
+      make_button(state.wifiPane, "Ngắt kết nối", 164, 202, 144, kSurface);
   lv_obj_add_event_cb(disconnectButton, on_disconnect_clicked, LV_EVENT_CLICKED,
                       &state);
+
+    make_label(state.apiPane, "Địa chỉ server trong mạng LAN", 12, 0, kMuted);
+    state.apiUrlInput = lv_textarea_create(state.apiPane);
+    lv_obj_set_pos(state.apiUrlInput, 12, 22);
+    lv_obj_set_size(state.apiUrlInput, 296, 38);
+    lv_textarea_set_one_line(state.apiUrlInput, true);
+    lv_textarea_set_max_length(state.apiUrlInput, 120);
+    lv_textarea_set_placeholder_text(state.apiUrlInput,
+                     "http://192.168.1.10:3000");
+    lv_obj_set_style_text_font(state.apiUrlInput, &lv_font_vietnamese_14, 0);
+    lv_obj_set_style_bg_color(state.apiUrlInput, kSurface, 0);
+    lv_obj_set_style_text_color(state.apiUrlInput, kWhite, 0);
+    lv_obj_set_style_border_color(state.apiUrlInput, kLine, 0);
+    lv_obj_set_style_radius(state.apiUrlInput, 8, 0);
+    lv_obj_add_event_cb(state.apiUrlInput, on_text_focused, LV_EVENT_FOCUSED,
+              &state);
+
+    make_label(state.apiPane, "DEVICE_API_KEY", 12, 68, kMuted);
+    state.apiKeyInput = lv_textarea_create(state.apiPane);
+    lv_obj_set_pos(state.apiKeyInput, 12, 90);
+    lv_obj_set_size(state.apiKeyInput, 296, 38);
+    lv_textarea_set_one_line(state.apiKeyInput, true);
+    lv_textarea_set_password_mode(state.apiKeyInput, false);
+    lv_textarea_set_max_length(state.apiKeyInput, 128);
+    lv_textarea_set_placeholder_text(state.apiKeyInput, "Nhập khóa thiết bị");
+    lv_obj_set_style_text_font(state.apiKeyInput, &lv_font_vietnamese_14, 0);
+    lv_obj_set_style_bg_color(state.apiKeyInput, kSurface, 0);
+    lv_obj_set_style_text_color(state.apiKeyInput, kWhite, 0);
+    lv_obj_set_style_border_color(state.apiKeyInput, kLine, 0);
+    lv_obj_set_style_radius(state.apiKeyInput, 8, 0);
+    lv_obj_add_event_cb(state.apiKeyInput, on_text_focused, LV_EVENT_FOCUSED,
+              &state);
+
+    lv_obj_t *saveApiButton =
+        make_button(state.apiPane, "Lưu và kiểm tra", 12, 142, 296, kTeal);
+    lv_obj_add_event_cb(saveApiButton, on_api_save_clicked, LV_EVENT_CLICKED,
+              &state);
+    state.apiStatusLabel = make_label(state.apiPane, "", 12, 187, kMuted);
+    lv_obj_set_width(state.apiStatusLabel, 296);
+    String baseUrl;
+    String apiKey;
+    api_service_load_settings(baseUrl, apiKey);
+    lv_textarea_set_text(state.apiUrlInput, baseUrl.c_str());
+    lv_textarea_set_text(state.apiKeyInput, "");
 
   state.keyboard = lv_keyboard_create(state.root);
   lv_obj_set_size(state.keyboard, 320, 144);
@@ -284,6 +404,7 @@ void create_settings_page(lv_obj_t *parent) {
     const String message = String("Đã kết nối: ") + WiFi.SSID();
     set_status(message.c_str(), kGreen);
   }
+  set_settings_pane(false);
 }
 
 }  // namespace BonbaUi
