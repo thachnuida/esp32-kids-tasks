@@ -8,6 +8,7 @@
 #include "pages/settings_page.h"
 #include "pages/tasks_page.h"
 #include "services/time_service.h"
+#include "services/api_service.h"
 #include "services/wifi_service.h"
 #include "ui/ui_common.h"
 
@@ -25,7 +26,7 @@ constexpr uint32_t kHomeReturnTimeoutMs = 30000;
 SPIClass touchSpi(HSPI);
 XPT2046_Touchscreen touchscreen(kTouchCsPin, kTouchIrqPin);
 
-uint8_t drawBuffer[kScreenWidth * kScreenHeight / 30 * (LV_COLOR_DEPTH / 8)];
+uint8_t drawBuffer[kScreenWidth * kScreenHeight / 32 * (LV_COLOR_DEPTH / 8)];
 uint32_t lastTick;
 lv_obj_t *pageBody;
 lv_obj_t *tabButtons[kTabCount];
@@ -251,5 +252,6 @@ void loop() {
   lv_tick_inc(now - lastTick);
   lastTick = now;
   lv_timer_handler();
+  BonbaUi::api_service_poll();
   delay(5);
 }

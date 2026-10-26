@@ -28,6 +28,7 @@ struct SettingsState {
   uint8_t scanAttempts = 0;
   bool hasNetworks = false;
   bool connectWhenKeyboardReady = false;
+  bool apiPending = false;
 };
 
 SettingsState state;
@@ -59,6 +60,7 @@ lv_obj_t *make_button(lv_obj_t *parent, const char *text, int x, int y,
 }
 
 void on_page_deleted(lv_event_t *event) {
+  api_service_cancel_callbacks(&state);
   SettingsState *pageState =
       static_cast<SettingsState *>(lv_event_get_user_data(event));
   if (pageState->scanTimer != nullptr) {
@@ -156,6 +158,7 @@ void set_settings_pane(bool showApi) {
   lv_obj_set_hidden(state.apiPane, !showApi);
   lv_obj_set_hidden(state.keyboard, true);
   lv_keyboard_set_textarea(state.keyboard, nullptr);
+  lv_obj_set_height(state.apiPane, 350);
 }
 
 void on_settings_tab(lv_event_t *event) {
@@ -172,11 +175,32 @@ void on_text_focused(lv_event_t *event) {
   lv_keyboard_set_textarea(pageState->keyboard,
                            input);
   lv_obj_set_hidden(pageState->keyboard, false);
+  if (input == pageState->apiUrlInput || input == pageState->apiKeyInput) {
+    lv_obj_set_height(pageState->apiPane, 205);
+    lv_obj_scroll_to_view(input, LV_ANIM_OFF);
+  }
+}
+
+void on_api_check_result(const ApiResult &result) {
+  SettingsState *pageState = &state;
+  pageState->apiPending = false;
+  lv_textarea_set_text(pageState->apiKeyInput, "");
+  if (result.ok()) {
+    char status[48];
+    snprintf(status, sizeof(status), "Kết nối OK · %u trẻ",
+             static_cast<unsigned>(result.dashboard.children.size()));
+    lv_label_set_text(pageState->apiStatusLabel, status);
+    lv_obj_set_style_text_color(pageState->apiStatusLabel, kGreen, 0);
+  } else {
+    lv_label_set_text(pageState->apiStatusLabel, result.message.c_str());
+    lv_obj_set_style_text_color(pageState->apiStatusLabel, kAmber, 0);
+  }
 }
 
 void on_api_save_clicked(lv_event_t *event) {
   SettingsState *pageState =
       static_cast<SettingsState *>(lv_event_get_user_data(event));
+  if (pageState->apiPending) return;
   String error;
   if (!api_service_save_settings(lv_textarea_get_text(pageState->apiUrlInput),
                                  lv_textarea_get_text(pageState->apiKeyInput),
@@ -188,17 +212,9 @@ void on_api_save_clicked(lv_event_t *event) {
 
   lv_label_set_text(pageState->apiStatusLabel, "Đã lưu, đang kiểm tra server...");
   lv_obj_set_style_text_color(pageState->apiStatusLabel, kTeal, 0);
-  const ApiResult result = api_service_fetch_dashboard();
-  lv_textarea_set_text(pageState->apiKeyInput, "");
-  if (result.ok()) {
-    char status[48];
-    snprintf(status, sizeof(status), "Kết nối OK · %u trẻ",
-             static_cast<unsigned>(result.dashboard.children.size()));
-    lv_label_set_text(pageState->apiStatusLabel, status);
-    lv_obj_set_style_text_color(pageState->apiStatusLabel, kGreen, 0);
-  } else {
-    lv_label_set_text(pageState->apiStatusLabel, result.message.c_str());
-    lv_obj_set_style_text_color(pageState->apiStatusLabel, kAmber, 0);
+  pageState->apiPending = api_service_fetch_async(&state, on_api_check_result);
+  if (!pageState->apiPending) {
+    lv_label_set_text(pageState->apiStatusLabel, "API đang bận, thử lại sau");
   }
 }
 
@@ -253,6 +269,7 @@ void on_keyboard_event(lv_event_t *event) {
   if (code == LV_EVENT_READY || code == LV_EVENT_CANCEL) {
     lv_obj_set_hidden(state.keyboard, true);
     lv_keyboard_set_textarea(state.keyboard, nullptr);
+    lv_obj_set_height(state.apiPane, 350);
     if (code == LV_EVENT_READY && state.connectWhenKeyboardReady) {
       begin_connection(&state);
     }
@@ -301,8 +318,9 @@ void create_settings_page(lv_obj_t *parent) {
 
   state.apiPane = lv_obj_create(state.root);
   lv_obj_set_pos(state.apiPane, 0, 50);
-  lv_obj_set_size(state.apiPane, 320, 205);
-  lv_obj_set_scrollable(state.apiPane, false);
+  lv_obj_set_size(state.apiPane, 320, 350);
+  lv_obj_set_scrollable(state.apiPane, true);
+  lv_obj_set_scroll_dir(state.apiPane, LV_DIR_VER);
   lv_obj_set_style_bg_opa(state.apiPane, LV_OPA_TRANSP, 0);
   lv_obj_set_style_border_width(state.apiPane, 0, 0);
   lv_obj_set_style_pad_all(state.apiPane, 0, 0);
@@ -348,14 +366,14 @@ void create_settings_page(lv_obj_t *parent) {
   lv_obj_add_event_cb(disconnectButton, on_disconnect_clicked, LV_EVENT_CLICKED,
                       &state);
 
-    make_label(state.apiPane, "Địa chỉ server trong mạng LAN", 12, 0, kMuted);
+    make_label(state.apiPane, "Địa chỉ API server (HTTP/HTTPS)", 12, 0, kMuted);
     state.apiUrlInput = lv_textarea_create(state.apiPane);
     lv_obj_set_pos(state.apiUrlInput, 12, 22);
     lv_obj_set_size(state.apiUrlInput, 296, 38);
     lv_textarea_set_one_line(state.apiUrlInput, true);
     lv_textarea_set_max_length(state.apiUrlInput, 120);
     lv_textarea_set_placeholder_text(state.apiUrlInput,
-                     "http://192.168.1.10:3000");
+                     "https://api.example.com");
     lv_obj_set_style_text_font(state.apiUrlInput, &lv_font_vietnamese_14, 0);
     lv_obj_set_style_bg_color(state.apiUrlInput, kSurface, 0);
     lv_obj_set_style_text_color(state.apiUrlInput, kWhite, 0);
@@ -381,10 +399,10 @@ void create_settings_page(lv_obj_t *parent) {
               &state);
 
     lv_obj_t *saveApiButton =
-        make_button(state.apiPane, "Lưu và kiểm tra", 12, 142, 296, kTeal);
+      make_button(state.apiPane, "Lưu và kiểm tra", 12, 142, 296, kTeal);
     lv_obj_add_event_cb(saveApiButton, on_api_save_clicked, LV_EVENT_CLICKED,
               &state);
-    state.apiStatusLabel = make_label(state.apiPane, "", 12, 187, kMuted);
+    state.apiStatusLabel = make_label(state.apiPane, "", 12, 190, kMuted);
     lv_obj_set_width(state.apiStatusLabel, 296);
     String baseUrl;
     String apiKey;

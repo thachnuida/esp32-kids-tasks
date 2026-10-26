@@ -15,12 +15,34 @@ fetch data from the family server when opened; Home refreshes every minute,
 and task completion sends the target state to the server using PATCH. Home
 shows each child's settled plus pending stars and a five-level mood based on
 today's task completion percentage.
+HTTP requests run in one background FreeRTOS worker with a bounded queue.
+Results are applied on the UI thread; leaving a page cancels its UI callback.
+Slow or unavailable API servers no longer block touch handling during requests.
+Home keeps the last displayed child data when a background refresh fails.
 Wi-Fi credentials are entered on the device, saved in NVS, and reused after
 reboot. The password is stored in the ESP32 NVS partition; application-level
 encryption is not enabled. Configure the API under **Cài đặt > API server** with
-the LAN URL (for example `http://192.168.1.10:3000`) and `DEVICE_API_KEY` from the
-server `.env`. The server is contacted over HTTP, so keep both devices on a
-trusted LAN; no TLS is configured in the firmware.
+the base URL and `DEVICE_API_KEY` from the server `.env`. Use
+`https://api.example.com` for an HTTPS domain, or
+`http://192.168.1.10:3000` only on a trusted LAN. Do not append `/api`, a query,
+or credentials to the URL. The firmware appends the device API paths itself.
+
+HTTPS always uses `setInsecure()`: encryption is retained, but certificates and
+hostnames are not verified. There is no TLS verification setting in the UI,
+and HTTPS does not require NTP synchronization. An attacker can impersonate
+the server, steal the device key, or alter family data; use a trusted network.
+This does not resolve DNS, routing, server availability, or API errors.
+HTTP redirects are not followed: enter the final HTTPS URL.
+The domain/reverse proxy must forward `/api/device/*` and the Authorization
+header to the family server, without an interactive browser login challenge.
+
+The approved `huge_app.csv` layout provides a 3 MB app on 4 MB flash, without
+two-slot OTA. Continue uploading via USB. NVS credentials remain at the standard
+NVS offset; the filesystem layout changes, so back up any filesystem data before
+switching from the old layout.
+
+The existing `certs/x509_crt_bundle` and `scripts/update_ca_bundle.ps1` are
+retained but are not used or embedded by the current firmware.
 
 ## Build and upload
 

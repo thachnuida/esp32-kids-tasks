@@ -3,6 +3,7 @@
 #include <Arduino.h>
 
 #include <vector>
+#include <functional>
 
 namespace BonbaUi {
 
@@ -59,5 +60,13 @@ bool api_service_save_settings(const String &baseUrl, const String &apiKey,
                                String &error);
 ApiResult api_service_fetch_dashboard(const String &date = String());
 ApiResult api_service_set_task_completed(uint32_t taskId, bool completed);
+
+using ApiCallback = std::function<void(const ApiResult &)>;
+bool api_service_fetch_async(void *owner, ApiCallback callback,
+                              const String &date = String());
+bool api_service_set_task_async(void *owner, uint32_t taskId, bool completed,
+                                 ApiCallback callback);
+void api_service_cancel_callbacks(void *owner);
+void api_service_poll();
 
 }  // namespace BonbaUi

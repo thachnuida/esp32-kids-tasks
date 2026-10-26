@@ -34,6 +34,7 @@ struct TasksPageState {
   String weekStart;
   uint8_t selectedView = 0;
   bool loaded = false;
+  bool requestPending = false;
 };
 
 TasksPageState state;
@@ -197,19 +198,8 @@ void set_status(const char *message, lv_color_t color = kMuted) {
   state.statusTimer = lv_timer_create(hide_status, 3000, nullptr);
 }
 
-void on_date_shift(lv_event_t *event) {
-  const int direction = static_cast<int>(reinterpret_cast<intptr_t>(
-      lv_event_get_user_data(event)));
-  String nextDate = state.selectedDate;
-  if (!shift_date(nextDate, direction)
-      || nextDate < state.weekStart
-      || nextDate > current_local_date()) {
-    update_date_label();
-    return;
-  }
-
-  set_status("Đang tải công việc...", kTeal);
-  const ApiResult result = api_service_fetch_dashboard(nextDate);
+void on_date_result(const ApiResult &result) {
+  state.requestPending = false;
   if (!result.ok()) {
     set_status(result.message.c_str(), kCoral);
     return;
@@ -227,6 +217,22 @@ void on_date_shift(lv_event_t *event) {
   } else {
     set_status("Ngày khác tuần này: chỉ xem", kAmber);
   }
+}
+
+void on_date_shift(lv_event_t *event) {
+  if (state.requestPending) return;
+  const int direction = static_cast<int>(reinterpret_cast<intptr_t>(
+      lv_event_get_user_data(event)));
+  String nextDate = state.selectedDate;
+  if (!shift_date(nextDate, direction)
+      || nextDate < state.weekStart
+      || nextDate > current_local_date()) {
+    update_date_label();
+    return;
+  }
+  set_status("Đang tải công việc...", kTeal);
+  state.requestPending = api_service_fetch_async(&state, on_date_result, nextDate);
+  if (!state.requestPending) set_status("API đang bận, thử lại sau", kAmber);
 }
 
 const ApiTask *find_task(uint32_t id) {
@@ -251,39 +257,53 @@ void on_task_changed(lv_event_t *event) {
   }
 
   const bool previousValue = currentTask->completed;
+  if (state.requestPending) {
+    lv_obj_set_state(checkbox, LV_STATE_CHECKED, previousValue);
+    return;
+  }
   if (!selected_date_is_editable()) {
     lv_obj_set_state(checkbox, LV_STATE_CHECKED, previousValue);
     set_status("Chỉ cập nhật task trong tuần hiện tại", kAmber);
     return;
   }
   const bool targetValue = lv_obj_has_state(checkbox, LV_STATE_CHECKED);
-  const ApiResult result = api_service_set_task_completed(taskId, targetValue);
-  if (!result.ok()) {
-    lv_obj_set_state(checkbox, LV_STATE_CHECKED, previousValue);
-    set_status(result.message.c_str(), kCoral);
-    return;
-  }
+  lv_obj_set_state(checkbox, LV_STATE_DISABLED, true);
+  set_status("Đang cập nhật...", kTeal);
+  state.requestPending = api_service_set_task_async(
+      &state, taskId, targetValue,
+      [checkbox, taskId, targetValue, previousValue](const ApiResult &result) {
+        state.requestPending = false;
+        lv_obj_set_state(checkbox, LV_STATE_DISABLED, false);
+        if (!result.ok()) {
+          lv_obj_set_state(checkbox, LV_STATE_CHECKED, previousValue);
+          set_status(result.message.c_str(), kCoral);
+          return;
+        }
 
-  if (state.selectedDate == result.dashboard.date) {
-    state.dashboard = result.dashboard;
-  } else {
-    for (ApiChild &child : state.dashboard.children) {
-      for (const ApiChild &currentChild : result.dashboard.children) {
-        if (currentChild.id == child.id) {
-          child.balance = currentChild.balance;
-          child.pendingStars = currentChild.pendingStars;
-          break;
+        if (state.selectedDate == result.dashboard.date) {
+          state.dashboard = result.dashboard;
+        } else {
+          for (ApiChild &child : state.dashboard.children) {
+            for (const ApiChild &currentChild : result.dashboard.children) {
+              if (currentChild.id == child.id) {
+                child.balance = currentChild.balance;
+                child.pendingStars = currentChild.pendingStars;
+                break;
+              }
+            }
+            for (ApiTask &task : child.tasks) {
+              if (task.id == taskId) task.completed = targetValue;
+            }
+          }
         }
-      }
-      for (ApiTask &task : child.tasks) {
-        if (task.id == taskId) {
-          task.completed = targetValue;
-        }
-      }
-    }
+        set_status(targetValue ? "Đã cập nhật hoàn thành" : "Đã cập nhật chưa hoàn thành",
+                   kGreen);
+      });
+  if (!state.requestPending) {
+    lv_obj_set_state(checkbox, LV_STATE_DISABLED, false);
+    lv_obj_set_state(checkbox, LV_STATE_CHECKED, previousValue);
+    set_status("API đang bận, thử lại sau", kAmber);
   }
-  set_status(targetValue ? "Đã cập nhật hoàn thành" : "Đã cập nhật chưa hoàn thành",
-             kGreen);
 }
 
 void render_child_tasks() {
@@ -395,12 +415,14 @@ void render_selected_view() {
 }
 
 void on_task_view_clicked(lv_event_t *event) {
+  if (state.requestPending) return;
   state.selectedView = static_cast<uint8_t>(reinterpret_cast<uintptr_t>(
       lv_event_get_user_data(event)));
   render_selected_view();
 }
 
 void on_page_deleted(lv_event_t *event) {
+  api_service_cancel_callbacks(&state);
   TasksPageState *pageState =
       static_cast<TasksPageState *>(lv_event_get_user_data(event));
   pageState->root = nullptr;
@@ -494,7 +516,8 @@ void create_tasks_page(lv_obj_t *parent) {
   lv_obj_set_style_border_width(state.content, 0, 0);
   lv_obj_set_style_pad_all(state.content, 0, 0);
 
-  const ApiResult result = api_service_fetch_dashboard();
+  state.requestPending = api_service_fetch_async(&state, [](const ApiResult &result) {
+  state.requestPending = false;
   state.loaded = result.ok();
   if (state.loaded) {
     state.dashboard = result.dashboard;
@@ -511,6 +534,10 @@ void create_tasks_page(lv_obj_t *parent) {
   }
   update_date_label();
   render_selected_view();
+  });
+  if (!state.requestPending) {
+    set_status("API đang bận, thử lại sau", kAmber);
+  }
 }
 
 }  // namespace BonbaUi

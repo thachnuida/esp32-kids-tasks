@@ -21,6 +21,8 @@ struct ClockState {
   lv_timer_t *dashboardTimer = nullptr;
   int displayedMinute = -1;
   bool waitingShown = false;
+  bool dashboardPending = false;
+  bool hasDashboard = false;
 };
 
 ClockState clockState;
@@ -71,6 +73,7 @@ void update_clock(lv_timer_t *timer) {
 }
 
 void on_clock_label_deleted(lv_event_t *event) {
+  api_service_cancel_callbacks(&clockState);
   ClockState *state =
       static_cast<ClockState *>(lv_event_get_user_data(event));
   if (state->timer != nullptr) {
@@ -262,13 +265,11 @@ void make_child_card(uint8_t index, const ApiChild *child, const char *fallback)
   lv_obj_set_style_text_align(progressLabel, LV_TEXT_ALIGN_CENTER, 0);
 }
 
-void refresh_children(lv_timer_t *) {
-  if (clockState.childrenArea == nullptr) {
-    return;
-  }
-
+void on_children_result(const ApiResult &result) {
+  clockState.dashboardPending = false;
+  if (!result.ok() && clockState.hasDashboard) return;
   lv_obj_clean(clockState.childrenArea);
-  const ApiResult result = api_service_fetch_dashboard();
+  clockState.hasDashboard = result.ok();
   const char *fallback = result.status == ApiStatus::NotConfigured
                              ? "Cài API trong Cài đặt"
                              : "Không tải được dữ liệu";
@@ -278,6 +279,11 @@ void refresh_children(lv_timer_t *) {
                                : nullptr;
     make_child_card(index, child, fallback);
   }
+}
+
+void refresh_children(lv_timer_t *) {
+  if (clockState.childrenArea == nullptr || clockState.dashboardPending) return;
+  clockState.dashboardPending = api_service_fetch_async(&clockState, on_children_result);
 }
 
 }  // namespace

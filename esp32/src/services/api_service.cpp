@@ -4,6 +4,12 @@
 #include <HTTPClient.h>
 #include <Preferences.h>
 #include <WiFi.h>
+#include <WiFiClientSecure.h>
+#include <memory>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
+#include <freertos/queue.h>
+#include <new>
 
 namespace BonbaUi {
 
@@ -13,6 +19,59 @@ constexpr char kPreferencesNamespace[] = "bonba-api";
 constexpr char kBaseUrlKey[] = "base_url";
 constexpr char kApiKeyKey[] = "api_key";
 constexpr uint16_t kHttpTimeoutMs = 5000;
+
+struct ApiJob {
+  void *owner;
+  ApiCallback callback;
+  String date;
+  uint32_t taskId = 0;
+  bool completed = false;
+  ApiResult result;
+};
+
+QueueHandle_t requests = nullptr;
+QueueHandle_t responses = nullptr;
+std::vector<ApiJob *> jobs;
+
+void http_worker(void *) {
+  ApiJob *job = nullptr;
+  for (;;) {
+    if (xQueueReceive(requests, &job, portMAX_DELAY) == pdTRUE) {
+      job->result = job->taskId == 0
+                        ? api_service_fetch_dashboard(job->date)
+                        : api_service_set_task_completed(job->taskId, job->completed);
+      xQueueSend(responses, &job, portMAX_DELAY);
+    }
+  }
+}
+
+bool enqueue_job(ApiJob *job) {
+  if (job == nullptr) return false;
+  if (requests == nullptr) {
+    requests = xQueueCreate(4, sizeof(ApiJob *));
+    responses = xQueueCreate(4, sizeof(ApiJob *));
+    if (requests == nullptr || responses == nullptr
+        || xTaskCreate(http_worker, "bonba-http", 8192, nullptr, 1, nullptr) != pdPASS) {
+      if (requests != nullptr) vQueueDelete(requests);
+      if (responses != nullptr) vQueueDelete(responses);
+      requests = nullptr;
+      responses = nullptr;
+      delete job;
+      return false;
+    }
+  }
+  if (jobs.size() >= 4) {
+    delete job;
+    return false;
+  }
+  jobs.push_back(job);
+  if (xQueueSend(requests, &job, 0) != pdTRUE) {
+    jobs.pop_back();
+    delete job;
+    return false;
+  }
+  return true;
+}
 
 struct ApiSettings {
   String baseUrl;
@@ -108,11 +167,20 @@ ApiResult request_dashboard(const char *method, const String &path,
                         "Hãy cấu hình địa chỉ API và khóa thiết bị");
   }
 
-  WiFiClient client;
+  const bool secure = settings.baseUrl.startsWith("https://");
+  std::unique_ptr<WiFiClient> client;
+  if (secure) {
+    WiFiClientSecure *tls = new WiFiClientSecure;
+    tls->setInsecure();
+    tls->setHandshakeTimeout(8);
+    client.reset(tls);
+  } else {
+    client.reset(new WiFiClient);
+  }
   HTTPClient http;
   http.setConnectTimeout(kHttpTimeoutMs);
   http.setTimeout(kHttpTimeoutMs);
-  if (!http.begin(client, settings.baseUrl + path)) {
+  if (!http.begin(*client, settings.baseUrl + path)) {
     return error_result(ApiStatus::NetworkError,
                         "Không mở được kết nối tới API server");
   }
@@ -129,7 +197,8 @@ ApiResult request_dashboard(const char *method, const String &path,
   if (httpCode < 0) {
     http.end();
     return error_result(ApiStatus::NetworkError,
-                        "Không liên lạc được với API server");
+             secure ? "Lỗi HTTPS: kiểm tra DNS, kết nối và TLS server"
+               : "Không liên lạc được với API server");
   }
 
   const String response = http.getString();
@@ -160,8 +229,18 @@ bool api_service_save_settings(const String &baseUrl, const String &apiKey,
 
   String normalizedKey = apiKey;
   normalizedKey.trim();
-  if (!normalizedUrl.startsWith("http://")) {
-    error = "Nhập URL http:// trong mạng LAN";
+  const bool secure = normalizedUrl.startsWith("https://");
+  if (!secure && !normalizedUrl.startsWith("http://")) {
+    error = "Nhập URL http:// hoặc https://";
+    return false;
+  }
+  const String authority = normalizedUrl.substring(secure ? 8 : 7);
+  if (authority.isEmpty() || authority[0] == ':'
+      || authority.indexOf('/') >= 0 || authority.indexOf('?') >= 0
+      || authority.indexOf('#') >= 0 || authority.indexOf('@') >= 0
+      || authority.indexOf(' ') >= 0 || normalizedUrl.indexOf('\r') >= 0
+      || normalizedUrl.indexOf('\n') >= 0) {
+    error = "Nhập URL gốc của server, không kèm đường dẫn";
     return false;
   }
   if (normalizedKey.isEmpty()) {
@@ -199,6 +278,47 @@ ApiResult api_service_set_task_completed(uint32_t taskId, bool completed) {
   serializeJson(document, body);
   return request_dashboard("PATCH", String("/api/device/tasks/") + taskId,
                            &body, "dashboard");
+}
+
+bool api_service_fetch_async(void *owner, ApiCallback callback, const String &date) {
+  ApiJob *job = new (std::nothrow) ApiJob;
+  if (job == nullptr) return false;
+  job->owner = owner;
+  job->callback = callback;
+  job->date = date;
+  return enqueue_job(job);
+}
+
+bool api_service_set_task_async(void *owner, uint32_t taskId, bool completed,
+                                 ApiCallback callback) {
+  ApiJob *job = new (std::nothrow) ApiJob;
+  if (job == nullptr) return false;
+  job->owner = owner;
+  job->callback = callback;
+  job->taskId = taskId;
+  job->completed = completed;
+  return enqueue_job(job);
+}
+
+void api_service_cancel_callbacks(void *owner) {
+  for (ApiJob *job : jobs) {
+    if (job->owner == owner) job->callback = nullptr;
+  }
+}
+
+void api_service_poll() {
+  if (responses == nullptr) return;
+  ApiJob *job = nullptr;
+  while (xQueueReceive(responses, &job, 0) == pdTRUE) {
+    for (auto entry = jobs.begin(); entry != jobs.end(); ++entry) {
+      if (*entry == job) {
+        jobs.erase(entry);
+        break;
+      }
+    }
+    if (job->callback) job->callback(job->result);
+    delete job;
+  }
 }
 
 }  // namespace BonbaUi
