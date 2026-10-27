@@ -10,7 +10,8 @@ enum class WifiScanState : uint8_t {
 	Complete
 };
 
-void wifi_service_begin();
+void wifi_service_begin(bool forceConfig = false);
+void wifi_service_poll();
 bool wifi_service_connect(const char *ssid, const char *password);
 void wifi_service_disconnect();
 bool wifi_service_start_scan();

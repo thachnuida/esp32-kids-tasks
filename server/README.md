@@ -2,8 +2,8 @@
 
 Node.js 24+, Express 5, SQLite (`node:sqlite`), raw SQL với parameter binding;
 không ORM, không cần cài dịch vụ cơ sở dữ liệu riêng. Giao diện web tiếng Việt
-được server phục vụ trực tiếp. Firmware hiện tại chưa gọi các API này; phần
-server cung cấp hợp đồng tích hợp bên dưới, không thay đổi firmware.
+được server phục vụ trực tiếp. Firmware ESP32 là thin client: server tính logic
+game, render JPEG 480×320 và trả hotspots cho màn hình cảm ứng.
 
 ## Chạy server
 
@@ -32,6 +32,7 @@ Cho phép cổng TCP 3000 trong firewall nếu cần.
 | `DATABASE_PATH` | `./data/bonba.sqlite` | Đường dẫn SQLite, tính từ thư mục đang chạy |
 | `PARENT_PASSWORD` | bắt buộc | Một mật khẩu quản lý cho gia đình |
 | `DEVICE_API_KEY` | bắt buộc | Khóa chung cho ESP32, đọc tất cả trẻ đang hoạt động |
+| `PUBLIC_BASE_URL` | tự nhận diện từ request | URL LAN công khai dùng trong `image_url` nếu server đứng sau proxy |
 | `COOKIE_SECURE` | `false` | Đặt `true` khi chạy qua HTTPS |
 
 Node 24 có thể in cảnh báo `node:sqlite` còn experimental, đây không phải lỗi
@@ -164,6 +165,126 @@ không phải lệnh toggle, nên gửi lại cùng trạng thái không cộng 
 Thiết bị có thể dùng ngay `dashboard` trả về mà không cần gọi GET tiếp.
 Server sắp việc theo `time`, rồi `id`. Có thể lấy dashboard mỗi 30–60 giây và
 sau khi thiết bị kết nối lại. Khi lỗi mạng, không tự coi cập nhật là thành công.
+
+## API game và màn hình server-driven
+
+Các endpoint game dùng cùng `Authorization: Bearer <DEVICE_API_KEY>`. Chúng
+dùng chung trẻ/công việc với hệ thống quản lý hiện có; EXP, level, tim, năng
+lượng, vàng game và streak được lưu riêng, không thay đổi số dư sao tuần.
+
+| Method | Đường dẫn | Ý nghĩa |
+|---|---|---|
+| GET | `/api/v1/screen/main` | Tạo JPEG màn hình chính chia đôi cho tối đa hai trẻ và hotspots tương tác |
+| GET | `/api/v1/screen/tasks?child=1&date=YYYY-MM-DD` | Tạo lưới công việc 2×4; `date=prev`/`next` nhận `from=YYYY-MM-DD` |
+| POST | `/api/v1/action/interact` | `{ "child": "AN", "action": "FEED" }`; chấp nhận `FEED`, `PLAY`, `HEAL` |
+| POST | `/api/v1/action/complete-task` | `{ "child": "AN", "task_id": 42 }`; hoàn thành task, thưởng EXP/vàng một lần |
+| GET | `/static/renders/<file>.jpg` | Ảnh JPEG được tạo cho screen response |
+
+Screen JSON chứa `screen_type`, `image_url` tuyệt đối, `hotspots` theo tọa độ
+480×320 và thông tin trẻ/ngày. Các sprite 100×100 PNG được tạo local theo
+`static/assets/pets/bonba/{stage}_{state}.png` khi cần; có đủ stage egg/baby/
+adult/ultimate và state happy/sad/sleep. Render sử dụng sprite local và lưu ảnh
+JPEG theo hash để tránh tạo bản trùng lặp.
+
+### Hotspots chứa request API trực tiếp
+
+Hotspot không còn trường `action` dạng tên lệnh. Thay vào đó, server trả
+`api` (đường dẫn tương đối tính từ URL gốc server), `method` (`GET` hoặc
+`POST`) và `body` JSON object cho POST. GET không có body. Ví dụ:
+
+```json
+{
+  "id": "BTN_NEXT_DAY",
+  "x1": 370, "y1": 35, "x2": 470, "y2": 68,
+  "api": "/api/v1/screen/tasks?child=1&date=next&from=2026-10-27",
+  "method": "GET"
+}
+```
+
+```json
+{
+  "id": "TASK_42",
+  "x1": 10, "y1": 77, "x2": 235, "y2": 115,
+  "taskId": 42,
+  "api": "/api/v1/action/complete-task",
+  "method": "POST",
+  "body": { "child": 1, "task_id": 42, "return_screen": "tasks" }
+}
+```
+
+ESP32 và emulator chỉ thực thi request rồi hiển thị screen JSON/JPEG trả về,
+không ánh xạ tên nút/action hay tự dựng URL chuyển ngày. Trường `taskId`
+chỉ dùng để vẽ tick tạm ngay khi chạm, không dùng để tạo request.
+`action` bên trong body của API interact vẫn là dữ liệu nghiệp vụ do backend
+xử lý; client gửi nguyên body, không phân tích FEED/PLAY/HEAL.
+
+Cả GET và POST thành công đều trả `screen_type`, `image_url`, `hotspots`,
+`screen_url` ở cấp cao nhất. `screen_url` là GET URL để làm mới đúng màn
+hình/ngày đang xem. POST hoàn thành task với `return_screen: "tasks"` trả
+ngay màn hình việc đã cập nhật; bỏ trường này vẫn trả trang chủ như trước.
+Trường `screen` lồng trong phản hồi POST được giữ cho các API consumer cũ,
+nhưng hotspots bên trong cũng dùng hợp đồng mới.
+
+Client chỉ chấp nhận đường dẫn `/api/v1/...` trên server đã cấu hình, không
+gửi API key tới URL ngoài. Mỗi màn hình tối đa 12 hotspots (lưới 8 việc và
+3 nút điều hướng cần 11). **Cần cập nhật backend và nạp firmware mới cùng
+nhau**, sau đó tải lại `/emulator`; firmware cũ dùng tên action không tương
+thích hotspots mới.
+
+Hoàn thành task từ thiết bị cộng 100 EXP và ngẫu nhiên 10–20 vàng, chỉ một lần
+cho mỗi task kể cả khi task bị bỏ chọn rồi hoàn thành lại. Level tăng mỗi 100
+EXP; stage là egg (level 1), baby (2–4), adult (5–9), ultimate (10+). Feed
+tốn 10 vàng/+10 tim, play 10 vàng/+15 tim, heal 15 vàng/+20 tim; tim tối đa
+100 và game từ chối nếu không đủ vàng. Tim giảm 5 mỗi 2 giờ; năng lượng giảm
+5 mỗi giờ ban ngày và 15 mỗi 30 phút từ 21:30 nếu chưa hoàn thành việc có tên
+“Đi ngủ”. Lúc 06:30, năng lượng nạp 100 nếu việc “Đi ngủ” hôm trước hoàn thành.
+
+## Firmware ESP32
+
+### Mô phỏng thiết bị trên web
+
+Mở `/emulator` trên server (ví dụ `http://localhost:3000/emulator`), nhập
+Device API key rồi bấm **Kết nối**. Không cần ESP32 và không cần đăng nhập
+phụ huynh; trang gọi trực tiếp API thiết bị `/api/v1` trên cùng server.
+Key chỉ giữ trong bộ nhớ của trang, không lưu localStorage/cookie và không
+được server nhúng sẵn vào HTML.
+
+Màn hình canvas 480×320 hiển thị JPEG thật; click/chạm được quy đổi theo
+kích thước hiển thị kể cả trên điện thoại. Có thể bật/tắt viền hotspots,
+mở VIỆC, chuyển ngày, hoàn thành việc, ĂN/CHƠI/Y TẾ và quay về trang chủ.
+Thanh công cụ có **Tải lại**, **Trang chủ**, **Ngắt**; phía dưới có log tọa độ,
+hotspot HIT/MISS, request HTTP/thời gian phản hồi và JSON gần nhất.
+Mô phỏng giữ tick xanh trong lúc gửi hoàn thành việc; lỗi được hiển thị rõ
+và bỏ tick tạm. Khi chờ API/JPEG, chạm tiếp bị bỏ qua như trên thiết bị.
+
+**Lưu ý:** đây là client thử API thật, không phải sandbox dữ liệu. Thao tác
+thay đổi task, EXP, vàng và tim trong database hiện tại. Nên dùng database
+thử riêng nếu không muốn ảnh hưởng dữ liệu gia đình. Trang không mô phỏng
+phần cứng SPI/calibration, buzzer hay captive portal Wi-Fi.
+
+### Thiết bị thật
+
+Firmware dùng TFT_eSPI, TJpg_Decoder, ArduinoJson, WiFiManager và Preferences.
+Giữ nút GPIO 32 trong 5 giây lúc khởi động để mở AP `NuoiThu-Setup`; nhập Wi-Fi,
+Server URL gốc và Device API key. Khi chạy cùng Wi-Fi, mở `http://<ESP32_IP>/config`
+để cập nhật URL/key. Buzzer dùng GPIO 26; màn hình cấu hình theo ILI9488, xoay
+landscape 480×320. Firmware phản hồi hotspot ngay tại chỗ, rồi gửi POST/tải lại
+screen ở tác vụ FreeRTOS nền; khi Wi-Fi mất, tự thử kết nối lại mỗi 10 giây.
+Sau mỗi lần Wi-Fi nhận IP (kể cả kết nối lại), Serial Monitor ở baud 115200
+sẽ in IP ESP32 và URL `http://<ESP32_IP>/config`.
+Serial Monitor cũng ghi `[Touch] DOWN` (tọa độ raw, áp lực, tọa độ mapped),
+`HIT`/`MISS`, `UP` và trường hợp bỏ qua vì đang chờ request. Mỗi lần tải màn
+hình thành công sẽ in danh sách hotspot và tọa độ để đối chiếu cảm ứng;
+log chỉ ghi lúc bắt đầu/kết thúc chạm, không ghi liên tục khi giữ tay.
+Với XPT2046 rotation 1, raw X được quy đổi thành X màn hình (đảo chiều),
+raw Y thành Y màn hình. Gốc tọa độ ở trái trên `(0,0)`, góc phải dưới
+`(479,319)`; dùng log bốn góc để kiểm tra hướng trước khi chỉnh calibration.
+Log `[Screen] Ready: touch enabled` báo màn hình nền đã cập nhật xong và nhận
+thao tác trở lại. Tự làm mới mỗi 60 giây; khi lỗi, chờ ít nhất 10 giây sau
+khi request kết thúc trước khi tự thử lại, không gửi request liên tục.
+
+Firmware hiện được build bằng `platformio run -d esp32`; test backend bằng
+`npm test` và `npm run check` trong thư mục `server`.
 
 Ví dụ PowerShell:
 

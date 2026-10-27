@@ -1,5 +1,11 @@
 import { DatabaseSync } from 'node:sqlite';
+import { randomInt } from 'node:crypto';
 import { localDate, weekStart, weekday } from './time.js';
+
+const vietnamClockFormatter = new Intl.DateTimeFormat('en-GB', {
+  timeZone: 'Asia/Ho_Chi_Minh', hour: '2-digit', minute: '2-digit',
+  hourCycle: 'h23',
+});
 
 export class HttpError extends Error {
   constructor(status, message) {
@@ -65,6 +71,24 @@ export class Store {
         id INTEGER PRIMARY KEY, child_id INTEGER NOT NULL REFERENCES children(id),
         amount INTEGER NOT NULL CHECK(amount BETWEEN 1 AND 1000000),
         reason TEXT NOT NULL, request_id TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS game_profiles (
+        child_id INTEGER PRIMARY KEY REFERENCES children(id) ON DELETE CASCADE,
+        exp INTEGER NOT NULL DEFAULT 0 CHECK(exp >= 0),
+        level INTEGER NOT NULL DEFAULT 1 CHECK(level >= 1),
+        heart INTEGER NOT NULL DEFAULT 100 CHECK(heart BETWEEN 0 AND 100),
+        energy INTEGER NOT NULL DEFAULT 100 CHECK(energy BETWEEN 0 AND 100),
+        gold INTEGER NOT NULL DEFAULT 0 CHECK(gold >= 0),
+        streak INTEGER NOT NULL DEFAULT 0 CHECK(streak >= 0),
+        last_streak_date TEXT,
+        heart_updated_at TEXT NOT NULL,
+        energy_updated_at TEXT NOT NULL,
+        energy_day_ticks INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE TABLE IF NOT EXISTS game_task_rewards (
+        task_id INTEGER PRIMARY KEY REFERENCES tasks(id),
+        child_id INTEGER NOT NULL REFERENCES children(id),
+        exp INTEGER NOT NULL, gold INTEGER NOT NULL, created_at TEXT NOT NULL
       );
     `);
   }
@@ -217,8 +241,139 @@ export class Store {
       this.run(`UPDATE tasks SET title=?,stars=?,time=?,completed=?,deleted=?,completed_at=?,updated_at=? WHERE id=?`,
         next.title, next.stars, next.time, Number(next.completed), Number(next.deleted),
         completedAt, this.timestamp(), id);
+      if (!task.completed && next.completed && !next.deleted) this.rewardGameTask(task);
       return this.get('SELECT * FROM tasks WHERE id=?', id);
     });
+  }
+
+  ensureGameProfile(childId) {
+    const now = this.timestamp();
+    this.run(`INSERT OR IGNORE INTO game_profiles(child_id,heart_updated_at,energy_updated_at)
+      VALUES(?,?,?)`, childId, now, now);
+  }
+
+  rewardGameTask(task) {
+    this.ensureGameProfile(task.child_id);
+    if (this.get('SELECT 1 FROM game_task_rewards WHERE task_id=?', task.id)) return;
+    const exp = 100;
+    const gold = randomInt(10, 21);
+    this.run(`INSERT INTO game_task_rewards(task_id,child_id,exp,gold,created_at)
+      VALUES(?,?,?,?,?)`, task.id, task.child_id, exp, gold, this.timestamp());
+    this.run(`UPDATE game_profiles SET exp=exp+?,level=CAST((exp+?+99)/100 AS INTEGER)+1,
+      gold=gold+? WHERE child_id=?`, exp, exp, gold, task.child_id);
+    const dayTasks = this.all(`SELECT completed,deleted FROM tasks WHERE child_id=? AND date=?
+      AND deleted=0`, task.child_id, task.date);
+    if (dayTasks.length && dayTasks.every(item => item.completed)) {
+      const profile = this.get('SELECT streak,last_streak_date FROM game_profiles WHERE child_id=?', task.child_id);
+      if (profile.last_streak_date !== task.date) {
+        const previous = new Date(`${task.date}T00:00:00Z`);
+        previous.setUTCDate(previous.getUTCDate() - 1);
+        const streak = profile.last_streak_date === previous.toISOString().slice(0, 10)
+          ? profile.streak + 1 : 1;
+        this.run('UPDATE game_profiles SET streak=?,last_streak_date=? WHERE child_id=?',
+          streak, task.date, task.child_id);
+      }
+    }
+  }
+
+  pet(childId) {
+    this.child(childId);
+    this.ensureGameProfile(childId);
+    return this.transaction(() => {
+      let profile = this.get('SELECT * FROM game_profiles WHERE child_id=?', childId);
+      const now = this.clock();
+      const nowMs = now.getTime();
+      const heartUpdated = new Date(profile.heart_updated_at).getTime();
+      const heartSteps = Math.max(0, Math.floor((nowMs - heartUpdated) / 7200000));
+      const heart = Math.max(0, profile.heart - heartSteps * 5);
+      if (heartSteps) {
+        this.run('UPDATE game_profiles SET heart=?,heart_updated_at=? WHERE child_id=?',
+          heart, new Date(heartUpdated + heartSteps * 7200000).toISOString(), childId);
+      }
+
+      let energy = profile.energy;
+      let tick = new Date(profile.energy_updated_at);
+      let daytimeTicks = profile.energy_day_ticks;
+      for (let count = 0; count < 17520 && nowMs - tick.getTime() >= 1800000; count++) {
+        const previousTick = tick;
+        tick = new Date(tick.getTime() + 1800000);
+        const localMinutes = at => {
+          const parts = vietnamClockFormatter.formatToParts(at);
+          const hour = Number(parts.find(part => part.type === 'hour').value);
+          const minute = Number(parts.find(part => part.type === 'minute').value);
+          return hour * 60 + minute;
+        };
+        const minutes = localMinutes(tick);
+        const crossedWakeTime = localDate(previousTick) === localDate(tick)
+          && localMinutes(previousTick) < 390 && minutes >= 390;
+        if (crossedWakeTime) {
+          const previousDate = localDate(new Date(tick.getTime() - 86400000));
+          const bedtime = this.all(`SELECT title FROM tasks WHERE child_id=? AND date=?
+            AND completed=1 AND deleted=0`, childId, previousDate)
+            .some(task => isBedtimeTask(task.title));
+          if (bedtime) {
+            energy = 100;
+            continue;
+          }
+        } else if (minutes >= 390 && minutes < 1290) {
+          daytimeTicks++;
+          if (daytimeTicks % 2 === 0) energy = Math.max(0, energy - 5);
+        } else if (minutes >= 1290 || minutes < 390) {
+          const date = localDate(tick);
+          const bedtimeDate = minutes < 390
+            ? localDate(new Date(tick.getTime() - 86400000)) : date;
+          const bedtime = this.all(`SELECT title FROM tasks WHERE child_id=? AND date=?
+            AND completed=1 AND deleted=0`, childId, bedtimeDate)
+            .some(task => isBedtimeTask(task.title));
+          if (!bedtime) energy = Math.max(0, energy - 15);
+        }
+      }
+      if (tick.getTime() !== new Date(profile.energy_updated_at).getTime()
+        || energy !== profile.energy || daytimeTicks !== profile.energy_day_ticks) {
+        this.run(`UPDATE game_profiles SET heart=?,energy=?,energy_updated_at=?,energy_day_ticks=?
+          WHERE child_id=?`, heart, energy, tick.toISOString(), daytimeTicks, childId);
+      }
+      profile = this.get('SELECT * FROM game_profiles WHERE child_id=?', childId);
+      return {
+        exp: profile.exp, level: profile.level, stage: petStage(profile.level),
+        heart: profile.heart, energy: profile.energy, gold: profile.gold,
+        streak: profile.streak,
+      };
+    });
+  }
+
+  interact(childId, action) {
+    const pet = this.pet(childId);
+    const effects = {
+      FEED: { cost: 10, heart: 10 },
+      PLAY: { cost: 10, heart: 15 },
+      HEAL: { cost: 15, heart: 20 },
+    };
+    const effect = effects[action];
+    if (!effect) throw new HttpError(400, 'Hành động tương tác không hợp lệ.');
+    this.transaction(() => {
+      const currentGold = this.get('SELECT gold FROM game_profiles WHERE child_id=?', childId).gold;
+      if (currentGold < effect.cost) throw new HttpError(409, 'Bé chưa đủ vàng để thực hiện hành động này.');
+      this.run(`UPDATE game_profiles SET gold=gold-?,heart=MIN(100,heart+?)
+        WHERE child_id=?`, effect.cost, effect.heart, childId);
+    });
+    return this.pet(childId);
+  }
+
+  resolveChild(identifier) {
+    const value = String(identifier ?? '').trim();
+    if (!value) throw new HttpError(400, 'Cần chọn trẻ.');
+    if (/^[1-9]\d*$/.test(value)) return this.child(Number(value));
+    const normalize = input => input.normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase().replace(/[^a-z0-9 ]/g, '').trim();
+    const needle = normalize(value).replace(/^be\s+/, '');
+    const child = this.all('SELECT * FROM children WHERE active=1 ORDER BY id')
+      .find(item => {
+        const name = normalize(item.name).replace(/^be\s+/, '');
+        return name === needle || name.split(' ').at(-1) === needle;
+      });
+    if (!child) throw new HttpError(404, 'Không tìm thấy trẻ đang hoạt động.');
+    return child;
   }
 
   redeem(childId, rewardId, requestId) {
@@ -249,6 +404,7 @@ export class Store {
       next_settlement_at: new Date(new Date(`${start}T00:00:00+07:00`).getTime() + 7 * 86400000).toISOString(),
       children: this.all(`SELECT * FROM children ${includeInactive ? '' : 'WHERE active=1'} ORDER BY id`).map(child => ({
         ...child, balance: this.balance(child.id),
+        pet: this.pet(child.id),
         pending_stars: this.get(`SELECT COALESCE(SUM(stars),0) AS total FROM tasks
           WHERE child_id=? AND date>=? AND date<=? AND completed=1 AND deleted=0`, child.id, start, selectedDate).total,
         tasks: this.day(child.id, selectedDate),
@@ -258,4 +414,16 @@ export class Store {
   }
 
   close() { this.db.close(); }
+}
+
+function petStage(level) {
+  if (level <= 1) return 'egg';
+  if (level <= 4) return 'baby';
+  if (level <= 9) return 'adult';
+  return 'ultimate';
+}
+
+function isBedtimeTask(title) {
+  return title.normalize('NFD').replace(/[đĐ]/g, 'd')
+    .replace(/[\u0300-\u036f]/g, '').toLowerCase().includes('di ngu');
 }

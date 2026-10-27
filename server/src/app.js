@@ -3,6 +3,7 @@ import { createHash, randomBytes, scryptSync, timingSafeEqual } from 'node:crypt
 import { fileURLToPath } from 'node:url';
 import { HttpError } from './store.js';
 import { validDate, weekStart } from './time.js';
+import { renderMainScreen, renderTaskScreen } from './render.js';
 
 const hash = value => createHash('sha256').update(value).digest('hex');
 const equal = (a, b) => timingSafeEqual(createHash('sha256').update(a).digest(), createHash('sha256').update(b).digest());
@@ -63,7 +64,8 @@ function templateFields(body) {
   return { ...data, weekdays: JSON.stringify(body.weekdays), active: flag(body.active ?? true) };
 }
 
-export function createApp({ store, parentPassword, deviceApiKey, cookieSecure = false, logger = console }) {
+export function createApp({ store, parentPassword, deviceApiKey, cookieSecure = false,
+  publicBaseUrl = '', logger = console }) {
   // if (typeof parentPassword !== 'string' || parentPassword.length < 12
   //   || typeof deviceApiKey !== 'string' || deviceApiKey.length < 24
   //   || parentPassword.startsWith('replace-') || deviceApiKey.startsWith('replace-')) {
@@ -89,6 +91,7 @@ export function createApp({ store, parentPassword, deviceApiKey, cookieSecure = 
   app.use(express.json({ limit: '32kb' }));
   app.use('/api', (req, res, next) => {
     if (!['GET', 'HEAD'].includes(req.method) && !req.path.startsWith('/device/')
+      && !req.path.startsWith('/v1/')
       && req.get('X-Requested-With') !== 'Bonba') {
       throw new HttpError(403, 'Thiếu header bảo vệ yêu cầu.');
     }
@@ -139,6 +142,109 @@ export function createApp({ store, parentPassword, deviceApiKey, cookieSecure = 
     }
     const task = store.editTask(id(req.params.id), { completed: flag(req.body.completed) }, true);
     res.json({ task, dashboard: store.snapshot() });
+  });
+
+  app.use('/api/v1', (req, res, next) => {
+    if (!equal(req.get('Authorization') ?? '', `Bearer ${deviceApiKey}`)) {
+      throw new HttpError(401, 'Khóa API thiết bị không hợp lệ.');
+    }
+    store.maintain();
+    next();
+  });
+  const imageBaseUrl = req => {
+    if (publicBaseUrl) return publicBaseUrl.replace(/\/+$/, '');
+    const host = req.get('host');
+    if (!host || /[\s/\\]/.test(host)) throw new HttpError(400, 'Host yêu cầu không hợp lệ.');
+    return `${req.protocol}://${host}`;
+  };
+  const screenResponse = (req, res, screenType, rendered, data = {}) => {
+    res.json({
+      screen_type: screenType,
+      image_url: `${imageBaseUrl(req)}${rendered.image}`,
+      hotspots: rendered.hotspots,
+      screen_url: rendered.screen_url,
+      ...data,
+    });
+  };
+  const screenDate = (value, from) => {
+    const base = from === undefined ? store.today() : date(from);
+    if (value === 'prev' || value === 'previous') {
+      const previous = new Date(`${base}T00:00:00Z`);
+      previous.setUTCDate(previous.getUTCDate() - 1);
+      return previous.toISOString().slice(0, 10);
+    }
+    if (value === 'next') {
+      const next = new Date(`${base}T00:00:00Z`);
+      next.setUTCDate(next.getUTCDate() + 1);
+      return next.toISOString().slice(0, 10);
+    }
+    return value === undefined ? base : date(value);
+  };
+  app.get('/api/v1/screen/main', async (req, res) => {
+    const dashboard = store.snapshot(false);
+    const rendered = await renderMainScreen(dashboard.children, dashboard.date);
+    screenResponse(req, res, 'MAIN_SCREEN', rendered, {
+      date: dashboard.date, children: dashboard.children.map(child => ({
+        id: child.id, name: child.name, pet: child.pet,
+      })),
+    });
+  });
+  app.get('/api/v1/screen/tasks', async (req, res) => {
+    const child = store.resolveChild(req.query.child ?? store.all(
+      'SELECT id FROM children WHERE active=1 ORDER BY id LIMIT 1')[0]?.id);
+    const selectedDate = screenDate(req.query.date, req.query.from);
+    const tasks = store.day(child.id, selectedDate);
+    const rendered = await renderTaskScreen(child, tasks, selectedDate);
+    screenResponse(req, res, 'TASK_SCREEN', rendered, {
+      child: { id: child.id, name: child.name }, date: selectedDate,
+    });
+  });
+  app.post('/api/v1/action/interact', async (req, res) => {
+    const child = store.resolveChild(req.body.child);
+    const action = text(req.body.action ?? req.body.act, 'Hành động', 16).toUpperCase();
+    const pet = store.interact(child.id, action);
+    const dashboard = store.snapshot(false);
+    const rendered = await renderMainScreen(dashboard.children, dashboard.date);
+    screenResponse(req, res, 'MAIN_SCREEN', rendered, {
+      child: { id: child.id, name: child.name }, pet, date: dashboard.date,
+      screen: {
+        screen_type: 'MAIN_SCREEN',
+        image_url: `${imageBaseUrl(req)}${rendered.image}`,
+        hotspots: rendered.hotspots,
+        screen_url: rendered.screen_url,
+      },
+    });
+  });
+  app.post('/api/v1/action/complete-task', async (req, res) => {
+    const taskId = integer(req.body.task_id ?? req.body.taskId, 'ID công việc');
+    const taskBefore = store.get('SELECT * FROM tasks WHERE id=? AND deleted=0', taskId);
+    if (!taskBefore) throw new HttpError(404, 'Không tìm thấy công việc.');
+    if (req.body.child !== undefined
+      && store.resolveChild(req.body.child).id !== taskBefore.child_id) {
+      throw new HttpError(409, 'Công việc không thuộc về trẻ đã chọn.');
+    }
+    if (req.body.return_screen !== undefined && req.body.return_screen !== 'tasks') {
+      throw new HttpError(400, 'return_screen không hợp lệ.');
+    }
+    const task = store.editTask(taskId, { completed: 1 }, true);
+    const child = store.child(task.child_id);
+    const pet = store.pet(task.child_id);
+    const dashboard = store.snapshot(false);
+    const returnTasks = req.body.return_screen === 'tasks';
+    const rendered = returnTasks
+      ? await renderTaskScreen(child, store.day(child.id, task.date), task.date)
+      : await renderMainScreen(dashboard.children, dashboard.date);
+    const screenType = returnTasks ? 'TASK_SCREEN' : 'MAIN_SCREEN';
+    screenResponse(req, res, screenType, rendered, {
+      task, child: { id: child.id, name: child.name }, pet,
+      date: returnTasks ? task.date : dashboard.date,
+      screen: {
+        screen_type: screenType,
+        image_url: `${imageBaseUrl(req)}${rendered.image}`,
+        hotspots: rendered.hotspots,
+        screen_url: rendered.screen_url,
+      },
+    });
   });
 
   app.use('/api', (req, res, next) => {
@@ -255,6 +361,10 @@ export function createApp({ store, parentPassword, deviceApiKey, cookieSecure = 
     });
   });
   app.use('/api', (req, res) => { throw new HttpError(404, 'API không tồn tại.'); });
+  app.get('/emulator', (req, res) => {
+    res.sendFile(fileURLToPath(new URL('../public/emulator/index.html', import.meta.url)));
+  });
+  app.use('/static', express.static(fileURLToPath(new URL('../static', import.meta.url))));
   app.use(express.static(fileURLToPath(new URL('../public', import.meta.url))));
   app.use((error, req, res, next) => {
     const status = error instanceof HttpError ? error.status

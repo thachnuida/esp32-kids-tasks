@@ -7,6 +7,8 @@ import { join } from 'node:path';
 import { Store } from '../src/store.js';
 import { createApp } from '../src/app.js';
 import { localDate, nextMidnight, validDate, weekStart } from '../src/time.js';
+import sharp from 'sharp';
+import { get_pet_sprite } from '../src/render.js';
 
 const password = 'test-parent-password-123';
 const apiKey = 'test-device-key-at-least-24-characters';
@@ -463,4 +465,176 @@ test('new inactive children and rewards stay hidden from devices', async t => {
   const parent = await f.request('/dashboard');
   assert.equal(parent.body.all_rewards.length, 1);
   assert.equal(parent.body.all_children[0].balance, 0);
+});
+
+test('game task completion grants EXP and game gold once, and returns a rendered JPEG screen', async t => {
+  const f = await fixture(t);
+  const childId = await f.child('Bé An');
+  const task = await f.task(childId, 5);
+  const completed = await f.request('/v1/action/complete-task', {
+    method: 'POST', device: true, auth: false,
+    body: { child: 'AN', task_id: task.id },
+  });
+  assert.equal(completed.status, 200);
+  assert.equal(completed.body.pet.exp, 100);
+  assert.equal(completed.body.pet.level, 2);
+  assert.equal(completed.body.pet.stage, 'baby');
+  assert.ok(completed.body.pet.gold >= 10 && completed.body.pet.gold <= 20);
+  assert.equal(completed.body.task.completed, 1);
+  assert.equal(completed.body.screen.screen_type, 'MAIN_SCREEN');
+  assert.ok(completed.body.screen.hotspots.some(item => item.body?.action === 'FEED'
+    && item.api === '/api/v1/action/interact' && item.method === 'POST'));
+
+  const image = await fetch(completed.body.screen.image_url);
+  assert.equal(image.status, 200);
+  const bytes = Buffer.from(await image.arrayBuffer());
+  assert.deepEqual([...bytes.subarray(0, 3)], [0xff, 0xd8, 0xff]);
+  const imageMetadata = await sharp(bytes).metadata();
+  assert.equal(imageMetadata.width, 480);
+  assert.equal(imageMetadata.height, 320);
+  const sprite = await get_pet_sprite('ultimate', 'sleep');
+  const spriteMetadata = await sharp(sprite).metadata();
+  assert.equal(spriteMetadata.width, 100);
+  assert.equal(spriteMetadata.height, 100);
+  const replay = await f.request(`/tasks/${task.id}`, {
+    method: 'PATCH', body: { completed: false },
+  });
+  assert.equal(replay.status, 200);
+  const secondCompletion = await f.request('/v1/action/complete-task', {
+    method: 'POST', device: true, auth: false, body: { taskId: task.id },
+  });
+  assert.equal(secondCompletion.body.pet.exp, 100);
+  assert.equal(secondCompletion.body.pet.gold, completed.body.pet.gold);
+});
+
+test('game interactions validate actions, charge game gold and render task hotspots', async t => {
+  const f = await fixture(t);
+  const childId = await f.child('Bé An');
+  assert.equal((await f.request('/v1/screen/main', { auth: false })).status, 401);
+  const task = await f.task(childId);
+  await f.request('/v1/action/complete-task', {
+    method: 'POST', device: true, auth: false, body: { task_id: task.id },
+  });
+  f.store.run('UPDATE game_profiles SET heart=50 WHERE child_id=?', childId);
+
+  const fed = await f.request('/v1/action/interact', {
+    method: 'POST', device: true, auth: false,
+    body: { child: 'AN', action: 'FEED' },
+  });
+  assert.equal(fed.status, 200);
+  assert.equal(fed.body.pet.heart, 60);
+  assert.ok(fed.body.pet.gold >= 0);
+  const invalid = await f.request('/v1/action/interact', {
+    method: 'POST', device: true, auth: false, body: { child: childId, action: 'DANCE' },
+  });
+  assert.equal(invalid.status, 400);
+
+  const screen = await f.request(`/v1/screen/tasks?child=${childId}`, {
+    device: true, auth: false,
+  });
+  assert.equal(screen.status, 200);
+  assert.equal(screen.body.screen_type, 'TASK_SCREEN');
+  assert.ok(screen.body.hotspots.some(item => item.taskId === task.id));
+  assert.ok(screen.body.hotspots.some(item => item.id === 'BTN_BACK_HOME'));
+  const next = await f.request('/v1/screen/tasks?child=AN&date=next', {
+    device: true, auth: false,
+  });
+  assert.equal(next.body.date, '2026-10-26');
+});
+
+test('pet stats decay over elapsed time and 1000 EXP evolves to ultimate', async t => {
+  const f = await fixture(t);
+  const childId = await f.child();
+  f.store.pet(childId);
+  f.store.run(`UPDATE game_profiles SET heart=100,energy=100,exp=800,level=9,
+    heart_updated_at=?,energy_updated_at=? WHERE child_id=?`,
+  f.store.timestamp(), f.store.timestamp(), childId);
+  f.setNow('2026-10-25T18:59:59Z');
+  const decayed = f.store.pet(childId);
+  assert.equal(decayed.heart, 95);
+  assert.equal(decayed.stage, 'adult');
+
+  const task = await f.task(childId);
+  f.store.run('UPDATE game_profiles SET heart_updated_at=?,energy_updated_at=? WHERE child_id=?',
+    f.store.timestamp(), f.store.timestamp(), childId);
+  f.store.editTask(task.id, { completed: 1 }, true);
+  const evolved = f.store.pet(childId);
+  assert.equal(evolved.exp, 900);
+  assert.equal(evolved.level, 10);
+  assert.equal(evolved.stage, 'ultimate');
+  f.store.run('UPDATE game_profiles SET exp=1000,level=11 WHERE child_id=?', childId);
+  assert.equal(f.store.pet(childId).stage, 'ultimate');
+});
+
+test('completed bedtime task restores energy at 06:30 Vietnam time', async t => {
+  const f = await fixture(t);
+  const childId = await f.child();
+  const bedtime = await f.task(childId, 0);
+  f.store.editTask(bedtime.id, { title: 'Đi ngủ đúng giờ', completed: 1 });
+  f.store.run('UPDATE game_profiles SET energy=0,energy_updated_at=? WHERE child_id=?',
+    f.store.timestamp(), childId);
+
+  f.setNow('2026-10-26T00:00:00Z');
+  const pet = f.store.pet(childId);
+  assert.equal(pet.energy, 100);
+});
+
+test('emulator is served without exposing device credentials and uses same-origin static assets', async t => {
+  const f = await fixture(t);
+  for (const path of ['/emulator', '/emulator/']) {
+    const response = await fetch(`${f.base}${path}`);
+    assert.equal(response.status, 200);
+    assert.match(response.headers.get('content-type'), /text\/html/);
+    const html = await response.text();
+    assert.match(html, /width="480" height="320"/);
+    assert.match(html, /\/emulator\/app.js/);
+    assert.ok(!html.includes(apiKey));
+    assert.match(response.headers.get('content-security-policy'), /script-src 'self'/);
+  }
+  for (const path of ['/emulator/app.js', '/emulator/style.css']) {
+    const response = await fetch(`${f.base}${path}`);
+    assert.equal(response.status, 200);
+    assert.ok(!(await response.text()).includes(apiKey));
+  }
+  const page = await fetch(f.base);
+  assert.match(await page.text(), /href="\/emulator"/);
+});
+
+test('all hotspot requests can be executed directly and return the next screen', async t => {
+  const f = await fixture(t, '2026-10-27T03:00:00Z');
+  const childId = await f.child('Bé An');
+  const task = await f.task(childId);
+  f.store.pet(childId);
+  f.store.run('UPDATE game_profiles SET gold=100 WHERE child_id=?', childId);
+  const execute = hotspot => {
+    assert.ok(hotspot.api.startsWith('/api/v1/'));
+    assert.equal(hotspot.action, undefined);
+    return f.request(hotspot.api.slice(4), {
+      method: hotspot.method, body: hotspot.body, device: true, auth: false, csrf: false,
+    });
+  };
+  const main = (await f.request('/v1/screen/main', { device: true })).body;
+  assert.equal(main.screen_url, '/api/v1/screen/main');
+  for (const hotspot of main.hotspots.filter(item => item.method === 'POST')) {
+    const result = await execute(hotspot);
+    assert.equal(result.status, 200);
+    assert.equal(result.body.screen_type, 'MAIN_SCREEN');
+    assert.ok(result.body.image_url);
+    assert.ok(Array.isArray(result.body.hotspots));
+  }
+  const tasks = await execute(main.hotspots.find(item => item.id === `BTN_TASKS_${childId}`));
+  assert.equal(tasks.body.screen_type, 'TASK_SCREEN');
+  const next = await execute(tasks.body.hotspots.find(item => item.id === 'BTN_NEXT_DAY'));
+  assert.equal(next.body.date, '2026-10-28');
+  const previous = await execute(next.body.hotspots.find(item => item.id === 'BTN_PREV_DAY'));
+  assert.equal(previous.body.date, '2026-10-27');
+  const completed = await execute(previous.body.hotspots.find(item => item.taskId === task.id));
+  assert.equal(completed.status, 200);
+  assert.equal(completed.body.screen_type, 'TASK_SCREEN');
+  assert.equal(completed.body.date, '2026-10-27');
+  assert.equal(completed.body.pet.exp, 100);
+  const reloaded = await f.request(completed.body.screen_url.slice(4), { device: true });
+  assert.equal(reloaded.body.screen_type, 'TASK_SCREEN');
+  const back = await execute(completed.body.hotspots.find(item => item.id === 'BTN_BACK_HOME'));
+  assert.equal(back.body.screen_type, 'MAIN_SCREEN');
 });

@@ -3,3 +3,4 @@
 server/.env
 server/data/
 server/coverage/
+server/static/renders/

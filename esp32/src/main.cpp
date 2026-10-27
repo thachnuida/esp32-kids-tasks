@@ -1,257 +1,247 @@
-#include <lvgl.h>
+#include <TFT_eSPI.h>
+#include <TJpg_Decoder.h>
 #include <XPT2046_Touchscreen.h>
 #include <WiFi.h>
 
-#include <algorithm>
+#include <vector>
 
-#include "pages/home_page.h"
-#include "pages/settings_page.h"
-#include "pages/tasks_page.h"
-#include "services/time_service.h"
-#include "services/api_service.h"
+#include "services/screen_service.h"
 #include "services/wifi_service.h"
-#include "ui/ui_common.h"
 
 namespace {
 
-using namespace BonbaUi;
-
-constexpr int kScreenWidth = 320;
-constexpr int kScreenHeight = 480;
+constexpr int kScreenWidth = 480;
+constexpr int kScreenHeight = 320;
 constexpr int kTouchIrqPin = 36;
 constexpr int kTouchCsPin = 33;
-constexpr int kTabCount = 3;
-constexpr uint32_t kHomeReturnTimeoutMs = 30000;
+constexpr int kConfigPin = 32;
+constexpr int kBuzzerPin = 26;
+constexpr int kBacklightPin = 27;
+constexpr uint32_t kOfflineRetryMs = 10000;
+constexpr uint32_t kScreenRefreshMs = 60000;
 
+TFT_eSPI display;
 SPIClass touchSpi(HSPI);
 XPT2046_Touchscreen touchscreen(kTouchCsPin, kTouchIrqPin);
+BonbaUi::ServerScreen activeScreen;
+uint32_t lastRetryAt;
+uint32_t lastFetchAt;
+uint32_t lastScreenAttemptAt;
+bool touchWasPressed;
+bool actionPending;
 
-uint8_t drawBuffer[kScreenWidth * kScreenHeight / 32 * (LV_COLOR_DEPTH / 8)];
-uint32_t lastTick;
-lv_obj_t *pageBody;
-lv_obj_t *tabButtons[kTabCount];
-lv_obj_t *tabIcons[kTabCount];
-lv_obj_t *tabLabels[kTabCount];
-lv_obj_t *tabDots[kTabCount];
-lv_obj_t *wifiStatusLabel;
-lv_obj_t *wifiStatusIcon;
-uint8_t currentTab;
-bool timeSyncConfigured;
-uint32_t lastInteractionAt;
+bool draw_jpeg(int16_t x, int16_t y, uint16_t width, uint16_t height,
+               uint16_t *bitmap) {
+  if (x >= kScreenWidth || y >= kScreenHeight) return false;
+  display.pushImage(x, y, width, height, bitmap);
+  return true;
+}
 
-const char *const kTabTitles[kTabCount] = {
-  "Chính", "Việc", "Cài đặt"};
-const char *const kTabSymbols[kTabCount] = {
-  LV_SYMBOL_HOME, LV_SYMBOL_LIST, LV_SYMBOL_SETTINGS};
+void show_message(const String &message, uint16_t color = TFT_WHITE) {
+  display.fillScreen(TFT_NAVY);
+  display.setTextColor(color, TFT_NAVY);
+  display.setTextDatum(MC_DATUM);
+  display.setTextFont(2);
+  display.setTextWrap(true, true);
+  display.drawString(message, kScreenWidth / 2, kScreenHeight / 2, 2);
+}
 
-void update_tab_styles() {
-  for (uint8_t index = 0; index < kTabCount; ++index) {
-    const bool selected = index == currentTab;
-    const lv_color_t color = selected ? kTeal : kMuted;
-    lv_obj_set_style_bg_opa(tabButtons[index], LV_OPA_TRANSP, 0);
-    lv_obj_set_style_text_color(tabIcons[index], color, 0);
-    lv_obj_set_style_text_color(tabLabels[index], color, 0);
-    lv_obj_set_style_bg_opa(tabDots[index], selected ? LV_OPA_COVER : LV_OPA_TRANSP,
-                0);
+void show_notice(const String &message, uint16_t color = TFT_YELLOW) {
+  display.fillRect(0, kScreenHeight - 38, kScreenWidth, 38, TFT_MAROON);
+  display.setTextColor(color, TFT_MAROON);
+  display.setTextDatum(MC_DATUM);
+  display.setTextWrap(true, true);
+  display.drawString(message, kScreenWidth / 2, kScreenHeight - 19, 1);
+}
+
+void log_screen_hotspots() {
+  Serial.printf("[Screen] type=%s hotspots=%u\n",
+                activeScreen.screenType.c_str(),
+                static_cast<unsigned>(activeScreen.hotspots.size()));
+  for (const BonbaUi::ScreenHotspot &hotspot : activeScreen.hotspots) {
+    Serial.printf("[Screen] hotspot=%s method=%s api=%s taskId=%lu bounds=(%u,%u)-(%u,%u)\n",
+                  hotspot.id.c_str(), hotspot.method.c_str(), hotspot.api.c_str(),
+                  static_cast<unsigned long>(hotspot.taskId),
+                  hotspot.x1, hotspot.y1, hotspot.x2, hotspot.y2);
   }
 }
 
-void update_wifi_status(lv_timer_t *) {
-  if (WiFi.status() != WL_CONNECTED) {
-    lv_label_set_text(wifiStatusLabel, "Mất kết nối");
-    lv_obj_set_style_text_color(wifiStatusIcon, kMuted, 0);
-    return;
+bool fetch_and_draw(const String &path) {
+  lastScreenAttemptAt = millis();
+  BonbaUi::ServerScreen nextScreen;
+  String error;
+  if (!BonbaUi::screen_service_fetch(path, nextScreen, error)) {
+    show_message(error, TFT_YELLOW);
+    return false;
   }
 
-  if (!timeSyncConfigured) {
-    BonbaUi::time_service_begin();
-    timeSyncConfigured = true;
+  std::vector<uint8_t> jpeg;
+  if (!BonbaUi::screen_service_download_image(nextScreen.imageUrl, jpeg, error)) {
+    show_message(error, TFT_YELLOW);
+    return false;
   }
-
-  const int rssi = WiFi.RSSI();
-  const char *strength = rssi >= -55 ? "Mạnh" :
-                         rssi >= -67 ? "Trung bình" :
-                         rssi >= -80 ? "Yếu" : "Rất yếu";
-  const lv_color_t color = rssi >= -67 ? kGreen :
-                           rssi >= -80 ? kAmber : kCoral;
-  lv_label_set_text(wifiStatusLabel, strength);
-  lv_obj_set_style_text_color(wifiStatusIcon, color, 0);
-}
-
-void make_settings_page() {
-  BonbaUi::create_settings_page(pageBody);
-}
-
-void show_tab(uint8_t tab) {
-  currentTab = tab;
-  lastInteractionAt = millis();
-  update_tab_styles();
-  lv_obj_clean(pageBody);
-
-  switch (tab) {
-    case 0:
-      BonbaUi::create_home_page(pageBody);
-      break;
-    case 1:
-      BonbaUi::create_tasks_page(pageBody);
-      break;
-    case 2:
-      make_settings_page();
-      break;
+  const JRESULT result = TJpgDec.drawJpg(0, 0, jpeg.data(), jpeg.size());
+  if (result != JDR_OK) {
+    show_message("Không giải mã được ảnh màn hình", TFT_RED);
+    return false;
   }
+  activeScreen = nextScreen;
+  log_screen_hotspots();
+  lastFetchAt = millis();
+  return true;
 }
 
-void on_tab_pressed(lv_event_t *event) {
-  const uintptr_t index = reinterpret_cast<uintptr_t>(lv_event_get_user_data(event));
-  show_tab(static_cast<uint8_t>(index));
+void play_feedback() {
+  tone(kBuzzerPin, 2000, 100);
 }
 
-void read_touch(lv_indev_t *, lv_indev_data_t *data) {
-  static int minX = 200;
-  static int maxX = 3700;
-  static int minY = 240;
-  static int maxY = 3800;
-
-  if (!touchscreen.touched()) {
-    data->state = LV_INDEV_STATE_RELEASED;
-    return;
-  }
-
-  lastInteractionAt = millis();
-
+bool touch_point(uint16_t &x, uint16_t &y) {
+  if (!touchscreen.touched()) return false;
   const TS_Point point = touchscreen.getPoint();
-  minX = std::min(minX, static_cast<int>(point.x));
-  maxX = std::max(maxX, static_cast<int>(point.x));
-  minY = std::min(minY, static_cast<int>(point.y));
-  maxY = std::max(maxY, static_cast<int>(point.y));
-
-  data->point.x = map(point.x, minX, maxX, 0, kScreenWidth - 1);
-  data->point.y = kScreenHeight - 1 - map(point.y, minY, maxY, 0,
-                                           kScreenHeight - 1);
-  data->state = LV_INDEV_STATE_PRESSED;
+  const long mappedX = map(point.x, 200, 3700, kScreenWidth - 1, 0);
+  const long mappedY = map(point.y, 240, 3800, 0, kScreenHeight - 1);
+  x = static_cast<uint16_t>(constrain(mappedX, 0, kScreenWidth - 1));
+  y = static_cast<uint16_t>(constrain(mappedY, 0, kScreenHeight - 1));
+  if (!touchWasPressed) {
+    Serial.printf("[Touch] DOWN raw=(%d,%d) pressure=%d mapped=(%u,%u) irq=%d pending=%d\n",
+                  point.x, point.y, point.z, x, y,
+                  digitalRead(kTouchIrqPin), actionPending);
+  }
+  return true;
 }
 
-void check_inactivity(lv_timer_t *) {
-  if (currentTab == 0) {
+void optimistic_task_check(const BonbaUi::ScreenHotspot &hotspot) {
+  display.fillRoundRect(hotspot.x1 + 9, hotspot.y1 + 11, 16, 16, 4, TFT_GREEN);
+  display.drawLine(hotspot.x1 + 12, hotspot.y1 + 19,
+                   hotspot.x1 + 16, hotspot.y1 + 23, TFT_WHITE);
+  display.drawLine(hotspot.x1 + 16, hotspot.y1 + 23,
+                   hotspot.x1 + 23, hotspot.y1 + 15, TFT_WHITE);
+}
+
+void handle_hotspot(const BonbaUi::ScreenHotspot &hotspot) {
+  play_feedback();
+  if (hotspot.taskId != 0) optimistic_task_check(hotspot);
+  String error;
+  actionPending = BonbaUi::screen_service_start_request(hotspot, error);
+  if (!actionPending && !error.isEmpty()) show_notice(error);
+}
+
+void process_screen_result() {
+  BonbaUi::ScreenResult result;
+  if (!BonbaUi::screen_service_poll(result)) return;
+  actionPending = false;
+  lastScreenAttemptAt = millis();
+  if (!result.ok) {
+    Serial.printf("[Screen] Request failed: %s\n", result.error.c_str());
+    show_notice(result.error);
     return;
   }
-
-  if (millis() - lastInteractionAt >= kHomeReturnTimeoutMs) {
-    show_tab(0);
+  const JRESULT decoded = TJpgDec.drawJpg(0, 0, result.jpeg.data(), result.jpeg.size());
+  if (decoded != JDR_OK) {
+    show_message("Không giải mã được ảnh màn hình", TFT_RED);
+    return;
   }
+  activeScreen = result.screen;
+  log_screen_hotspots();
+  lastFetchAt = millis();
+  Serial.println("[Screen] Ready: touch enabled");
 }
 
-void build_ui() {
-  lv_obj_t *screen = lv_screen_active();
-  lv_obj_set_style_bg_color(screen, kPaper, 0);
-  lv_obj_set_style_bg_opa(screen, LV_OPA_COVER, 0);
-
-  lv_obj_t *statusBar = lv_obj_create(screen);
-  lv_obj_set_pos(statusBar, 0, 0);
-  lv_obj_set_size(statusBar, kScreenWidth, 24);
-  lv_obj_set_scrollable(statusBar, false);
-  lv_obj_set_style_bg_color(statusBar, kSurface, 0);
-  lv_obj_set_style_bg_opa(statusBar, LV_OPA_COVER, 0);
-  lv_obj_set_style_border_width(statusBar, 0, 0);
-  lv_obj_set_style_radius(statusBar, 0, 0);
-  lv_obj_set_style_pad_all(statusBar, 0, 0);
-
-  wifiStatusIcon = lv_label_create(statusBar);
-  lv_label_set_text(wifiStatusIcon, LV_SYMBOL_WIFI);
-  lv_obj_set_pos(wifiStatusIcon, 212, 4);
-  lv_obj_set_style_text_font(wifiStatusIcon, LV_FONT_DEFAULT, 0);
-  lv_obj_set_style_text_color(wifiStatusIcon, kMuted, 0);
-  wifiStatusLabel = make_label(statusBar, "Mất kết nối", 234, 3, kMuted);
-
-  pageBody = lv_obj_create(screen);
-  lv_obj_set_pos(pageBody, 0, 24);
-  lv_obj_set_size(pageBody, kScreenWidth, 400);
-  lv_obj_set_scrollable(pageBody, false);
-  lv_obj_set_style_bg_opa(pageBody, LV_OPA_TRANSP, 0);
-  lv_obj_set_style_border_width(pageBody, 0, 0);
-  lv_obj_set_style_pad_all(pageBody, 0, 0);
-  lv_obj_set_scrollbar_mode(pageBody, LV_SCROLLBAR_MODE_OFF);
-
-  lv_obj_t *navigation = lv_obj_create(screen);
-  lv_obj_set_pos(navigation, 0, 424);
-  lv_obj_set_size(navigation, kScreenWidth, 56);
-  lv_obj_set_scrollable(navigation, false);
-  lv_obj_set_style_bg_color(navigation, kPaper, 0);
-  lv_obj_set_style_bg_opa(navigation, LV_OPA_COVER, 0);
-  lv_obj_set_style_border_color(navigation, kLine, 0);
-  lv_obj_set_style_border_width(navigation, 1, 0);
-  lv_obj_set_style_border_side(navigation, LV_BORDER_SIDE_TOP, 0);
-  lv_obj_set_style_radius(navigation, 0, 0);
-  lv_obj_set_style_pad_all(navigation, 0, 0);
-
-  const int tabWidth = kScreenWidth / kTabCount;
-  for (uint8_t index = 0; index < kTabCount; ++index) {
-    tabButtons[index] = lv_btn_create(navigation);
-    lv_obj_set_pos(tabButtons[index], index * tabWidth, 0);
-    lv_obj_set_size(tabButtons[index], tabWidth, 56);
-    lv_obj_set_style_radius(tabButtons[index], 0, 0);
-    lv_obj_set_style_bg_opa(tabButtons[index], LV_OPA_TRANSP, 0);
-    lv_obj_set_style_border_width(tabButtons[index], 0, 0);
-    lv_obj_set_style_shadow_width(tabButtons[index], 0, 0);
-    lv_obj_set_style_pad_all(tabButtons[index], 0, 0);
-
-    tabIcons[index] = lv_label_create(tabButtons[index]);
-    lv_label_set_text(tabIcons[index], kTabSymbols[index]);
-    lv_obj_align(tabIcons[index], LV_ALIGN_TOP_MID, 0, 3);
-    lv_obj_set_style_text_color(tabIcons[index], kMuted, 0);
-    lv_obj_set_style_text_font(tabIcons[index], LV_FONT_DEFAULT, 0);
-
-    tabLabels[index] = lv_label_create(tabButtons[index]);
-    lv_label_set_text(tabLabels[index], kTabTitles[index]);
-    lv_obj_align(tabLabels[index], LV_ALIGN_TOP_MID, 0, 29);
-    lv_obj_set_style_text_color(tabLabels[index], kMuted, 0);
-    lv_obj_set_style_text_font(tabLabels[index], &lv_font_vietnamese_14, 0);
-
-    tabDots[index] = lv_obj_create(tabButtons[index]);
-    lv_obj_set_size(tabDots[index], 4, 4);
-    lv_obj_align(tabDots[index], LV_ALIGN_BOTTOM_MID, 0, -2);
-    lv_obj_set_style_bg_color(tabDots[index], kTeal, 0);
-    lv_obj_set_style_bg_opa(tabDots[index], LV_OPA_TRANSP, 0);
-    lv_obj_set_style_border_width(tabDots[index], 0, 0);
-    lv_obj_set_style_radius(tabDots[index], LV_RADIUS_CIRCLE, 0);
-
-    lv_obj_add_event_cb(tabButtons[index], on_tab_pressed, LV_EVENT_CLICKED,
-                        reinterpret_cast<void *>(static_cast<uintptr_t>(index)));
+bool config_button_held() {
+  if (digitalRead(kConfigPin) != LOW) return false;
+  const uint32_t started = millis();
+  while (digitalRead(kConfigPin) == LOW && millis() - started < 5000) {
+    delay(10);
   }
-
-  show_tab(0);
-  update_wifi_status(nullptr);
-  lv_timer_create(update_wifi_status, 5000, nullptr);
-  lv_timer_create(check_inactivity, 1000, nullptr);
+  return millis() - started >= 5000;
 }
 
 }  // namespace
 
 void setup() {
   Serial.begin(115200);
-  lastInteractionAt = millis();
-  BonbaUi::wifi_service_begin();
+  pinMode(kConfigPin, INPUT_PULLUP);
+  pinMode(kBuzzerPin, OUTPUT);
+  pinMode(kBacklightPin, OUTPUT);
+  digitalWrite(kBacklightPin, HIGH);
+
+  display.init();
+  display.setRotation(1);
+  display.fillScreen(TFT_BLACK);
+  show_message("Kết nối Wi-Fi / cấu hình server...");
+  TJpgDec.setJpgScale(1);
+  TJpgDec.setSwapBytes(true);
+  TJpgDec.setCallback(draw_jpeg);
 
   touchSpi.begin(14, 12, 13, kTouchCsPin);
-  touchscreen.begin(touchSpi);
-  touchscreen.setRotation(0);
+  const bool touchReady = touchscreen.begin(touchSpi);
+  touchscreen.setRotation(1);
+  Serial.printf("[Touch] init=%s CS=%d IRQ=%d rotation=1 screen=%dx%d\n",
+                touchReady ? "OK" : "FAILED", kTouchCsPin, kTouchIrqPin,
+                kScreenWidth, kScreenHeight);
 
-  lv_init();
-  lv_tft_espi_create(kScreenWidth, kScreenHeight, drawBuffer,
-                     sizeof(drawBuffer));
-  lv_indev_t *touchInput = lv_indev_create();
-  lv_indev_set_type(touchInput, LV_INDEV_TYPE_POINTER);
-  lv_indev_set_read_cb(touchInput, read_touch);
-
-  build_ui();
-  lastTick = millis();
+  BonbaUi::wifi_service_begin(config_button_held());
+  lastRetryAt = millis();
+  if (WiFi.status() == WL_CONNECTED) {
+    fetch_and_draw("/api/v1/screen/main");
+  }
 }
 
 void loop() {
+  BonbaUi::wifi_service_poll();
+  process_screen_result();
   const uint32_t now = millis();
-  lv_tick_inc(now - lastTick);
-  lastTick = now;
-  lv_timer_handler();
-  BonbaUi::api_service_poll();
-  delay(5);
+  if (WiFi.status() != WL_CONNECTED) {
+    if (now - lastRetryAt >= kOfflineRetryMs) {
+      lastRetryAt = now;
+      WiFi.reconnect();
+      show_message("Mất Wi-Fi · đang thử kết nối lại", TFT_YELLOW);
+    }
+    delay(10);
+    return;
+  }
+
+  const bool initialFetchDue = lastFetchAt == 0
+      && (lastScreenAttemptAt == 0
+          || now - lastScreenAttemptAt >= kOfflineRetryMs);
+  const bool refreshDue = lastFetchAt != 0
+      && now - lastFetchAt >= kScreenRefreshMs
+      && now - lastScreenAttemptAt >= kOfflineRetryMs;
+  if (!actionPending && (initialFetchDue || refreshDue)) {
+    String error;
+    const String path = activeScreen.screenUrl.isEmpty()
+        ? String("/api/v1/screen/main") : activeScreen.screenUrl;
+    actionPending = BonbaUi::screen_service_start_fetch(path, error);
+    lastScreenAttemptAt = now;
+    Serial.printf("[Screen] Refresh queued=%d\n", actionPending);
+    if (!actionPending && !error.isEmpty()) show_notice(error);
+  }
+  uint16_t x = 0;
+  uint16_t y = 0;
+  const bool pressed = touch_point(x, y);
+  if (pressed && !touchWasPressed) {
+    if (actionPending) {
+      Serial.println("[Touch] Ignored: screen request pending");
+    } else {
+      bool matched = false;
+      for (const BonbaUi::ScreenHotspot &hotspot : activeScreen.hotspots) {
+        if (x >= hotspot.x1 && x <= hotspot.x2
+            && y >= hotspot.y1 && y <= hotspot.y2) {
+          matched = true;
+          Serial.printf("[Touch] HIT id=%s method=%s api=%s taskId=%lu\n",
+                        hotspot.id.c_str(), hotspot.method.c_str(), hotspot.api.c_str(),
+                        static_cast<unsigned long>(hotspot.taskId));
+          handle_hotspot(hotspot);
+          break;
+        }
+      }
+      if (!matched) {
+        Serial.printf("[Touch] MISS at=(%u,%u) hotspots=%u\n", x, y,
+                      static_cast<unsigned>(activeScreen.hotspots.size()));
+      }
+    }
+  }
+  if (!pressed && touchWasPressed) Serial.println("[Touch] UP");
+  touchWasPressed = pressed;
+  delay(2);
 }

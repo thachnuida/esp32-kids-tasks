@@ -8,9 +8,10 @@
     "start": "node --env-file-if-exists=.env src/index.js",
     "dev": "node --watch --env-file-if-exists=.env src/index.js",
     "test": "node --test",
-    "check": "node --check src/index.js && node --check src/app.js && node --check src/store.js && node --check public/app.js"
+    "check": "node --check src/index.js && node --check src/app.js && node --check src/store.js && node --check src/render.js && node --check public/app.js && node --check public/emulator/app.js"
   },
   "dependencies": {
-    "express": "^5.1.0"
+    "express": "^5.1.0",
+    "sharp": "^0.34.3"
   }
 }

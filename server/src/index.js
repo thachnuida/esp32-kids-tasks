@@ -11,6 +11,7 @@ const app = createApp({
   store, parentPassword: process.env.PARENT_PASSWORD,
   deviceApiKey: process.env.DEVICE_API_KEY,
   cookieSecure: process.env.COOKIE_SECURE === 'true',
+  publicBaseUrl: process.env.PUBLIC_BASE_URL || '',
 });
 store.maintain();
 const port = Number(process.env.PORT || 3000);
