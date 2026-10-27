@@ -24,11 +24,14 @@ TFT_eSPI display;
 SPIClass touchSpi(HSPI);
 XPT2046_Touchscreen touchscreen(kTouchCsPin, kTouchIrqPin);
 BonbaUi::ServerScreen activeScreen;
+std::vector<uint8_t> activeJpeg;
 uint32_t lastRetryAt;
 uint32_t lastFetchAt;
 uint32_t lastScreenAttemptAt;
 bool touchWasPressed;
 bool actionPending;
+bool hotspotHighlighted;
+bool offlineNoticeShown;
 
 bool draw_jpeg(int16_t x, int16_t y, uint16_t width, uint16_t height,
                uint16_t *bitmap) {
@@ -38,6 +41,9 @@ bool draw_jpeg(int16_t x, int16_t y, uint16_t width, uint16_t height,
 }
 
 void show_message(const String &message, uint16_t color = TFT_WHITE) {
+  Serial.printf("[Display] show_message '%s' t=%lu\n", message.c_str(),
+                static_cast<unsigned long>(millis()));
+  hotspotHighlighted = false;
   display.fillScreen(TFT_NAVY);
   display.setTextColor(color, TFT_NAVY);
   display.setTextDatum(MC_DATUM);
@@ -47,6 +53,8 @@ void show_message(const String &message, uint16_t color = TFT_WHITE) {
 }
 
 void show_notice(const String &message, uint16_t color = TFT_YELLOW) {
+  Serial.printf("[Display] show_notice '%s' t=%lu\n", message.c_str(),
+                static_cast<unsigned long>(millis()));
   display.fillRect(0, kScreenHeight - 38, kScreenWidth, 38, TFT_MAROON);
   display.setTextColor(color, TFT_MAROON);
   display.setTextDatum(MC_DATUM);
@@ -86,6 +94,8 @@ bool fetch_and_draw(const String &path) {
     return false;
   }
   activeScreen = nextScreen;
+  activeJpeg.swap(jpeg);
+  hotspotHighlighted = false;
   log_screen_hotspots();
   lastFetchAt = millis();
   return true;
@@ -110,20 +120,39 @@ bool touch_point(uint16_t &x, uint16_t &y) {
   return true;
 }
 
-void optimistic_task_check(const BonbaUi::ScreenHotspot &hotspot) {
-  display.fillRoundRect(hotspot.x1 + 9, hotspot.y1 + 11, 16, 16, 4, TFT_GREEN);
-  display.drawLine(hotspot.x1 + 12, hotspot.y1 + 19,
-                   hotspot.x1 + 16, hotspot.y1 + 23, TFT_WHITE);
-  display.drawLine(hotspot.x1 + 16, hotspot.y1 + 23,
-                   hotspot.x1 + 23, hotspot.y1 + 15, TFT_WHITE);
+void highlight_hotspot(const BonbaUi::ScreenHotspot &hotspot) {
+  const int right = min(static_cast<int>(hotspot.x2), kScreenWidth - 1);
+  const int bottom = min(static_cast<int>(hotspot.y2), kScreenHeight - 1);
+  const int width = right - hotspot.x1 + 1;
+  const int height = bottom - hotspot.y1 + 1;
+  display.drawRect(hotspot.x1, hotspot.y1, width, height, TFT_WHITE);
+  if (width > 2 && height > 2) {
+    display.drawRect(hotspot.x1 + 1, hotspot.y1 + 1,
+                     width - 2, height - 2, TFT_YELLOW);
+  }
+  hotspotHighlighted = true;
+}
+
+void restore_highlight(bool force = false) {
+  if (!hotspotHighlighted && !force) return;
+  if (activeJpeg.empty()) return;
+  hotspotHighlighted = false;
+  const JRESULT result = TJpgDec.drawJpg(0, 0, activeJpeg.data(), activeJpeg.size());
+  if (result != JDR_OK) {
+    Serial.printf("[Screen] Restore failed: JPEG error=%d\n", result);
+    show_message("Không giải mã được ảnh màn hình", TFT_RED);
+  }
 }
 
 void handle_hotspot(const BonbaUi::ScreenHotspot &hotspot) {
   play_feedback();
-  if (hotspot.taskId != 0) optimistic_task_check(hotspot);
+  highlight_hotspot(hotspot);
   String error;
   actionPending = BonbaUi::screen_service_start_request(hotspot, error);
-  if (!actionPending && !error.isEmpty()) show_notice(error);
+  if (!actionPending) {
+    restore_highlight();
+    if (!error.isEmpty()) show_notice(error);
+  }
 }
 
 void process_screen_result() {
@@ -133,6 +162,7 @@ void process_screen_result() {
   lastScreenAttemptAt = millis();
   if (!result.ok) {
     Serial.printf("[Screen] Request failed: %s\n", result.error.c_str());
+    restore_highlight();
     show_notice(result.error);
     return;
   }
@@ -142,6 +172,8 @@ void process_screen_result() {
     return;
   }
   activeScreen = result.screen;
+  activeJpeg.swap(result.jpeg);
+  hotspotHighlighted = false;
   log_screen_hotspots();
   lastFetchAt = millis();
   Serial.println("[Screen] Ready: touch enabled");
@@ -191,14 +223,29 @@ void loop() {
   BonbaUi::wifi_service_poll();
   process_screen_result();
   const uint32_t now = millis();
+  static wl_status_t lastWifi = WL_NO_SHIELD;
+  if (WiFi.status() != lastWifi) {
+    lastWifi = WiFi.status();
+    Serial.printf("[WiFi] status=%d t=%lu heap=%u\n", lastWifi,
+                  static_cast<unsigned long>(now), ESP.getFreeHeap());
+  }
   if (WiFi.status() != WL_CONNECTED) {
     if (now - lastRetryAt >= kOfflineRetryMs) {
       lastRetryAt = now;
       WiFi.reconnect();
-      show_message("Mất Wi-Fi · đang thử kết nối lại", TFT_YELLOW);
+      if (activeJpeg.empty()) {
+        show_message("Mất Wi-Fi · đang thử kết nối lại", TFT_YELLOW);
+      } else {
+        show_notice("Mất Wi-Fi · đang thử kết nối lại");
+        offlineNoticeShown = true;
+      }
     }
     delay(10);
     return;
+  }
+  if (offlineNoticeShown) {
+    offlineNoticeShown = false;
+    restore_highlight(true);
   }
 
   const bool initialFetchDue = lastFetchAt == 0

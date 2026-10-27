@@ -30,14 +30,49 @@ Hệ thống hoạt động theo mô hình **Server-Driven UI (Thin Client)**. B
 * **Thuộc tính Thú cưng:**
 * `EXP` (Kinh nghiệm) & `Level` (Cấp độ): Tăng khi hoàn thành công việc.
 * `Stage` (Tầng tiến hóa): `egg` (Cấp 1) $\rightarrow$ `baby` (Cấp 2-4) $\rightarrow$ `adult` (Cấp 5-9) $\rightarrow$ `ultimate` (Cấp 10+).
-* `Heart` (Tim/Tâm trạng, 0-100%): Tự giảm 5%/2 tiếng. Tăng khi dùng Vàng mua đồ `ĂN`, `CHƠI`, `Y TẾ` hoặc xoa đầu thú cưng.
-* `Energy` (Năng lượng, 0-100%): Tự giảm 5%/tiếng ban ngày. Tự giảm 15%/30 phút sau 21:30 nếu chưa bấm "Đi ngủ". Nạp lại 100% vào 06:30 sáng nếu bé hoàn thành nhiệm vụ "Đi ngủ đúng giờ".
+* `Heart` (Tim/Hạnh phúc, 0-100%): Tự giảm 5%/2 tiếng. Tăng khi bé bấm `CHƠI`.
+* `Energy` (Năng lượng = Đói/No, 0-100%; 100% là no căng, 0% là đói lả): Tự giảm 5%/tiếng trong khoảng 06:30–21:30 (giờ Việt Nam), không giảm ban đêm vì thú cưng đang ngủ. Tăng khi bé bấm `ĂN`. Năng lượng không còn gắn với việc đi ngủ; nhiệm vụ "Đi ngủ đúng giờ" chỉ nhận thưởng EXP/Vàng như việc thường.
+* `Health` (Sức khỏe, 0-100%): Lưu trong `game_profiles`, mặc định 100%. Cứ mỗi 2 tiếng: giảm 10% nếu `Energy` < 15%, giảm 5% nếu `Heart` < 15% (hai mức cộng dồn); nếu `Energy` ≥ 50% và `Heart` ≥ 50% thì tự hồi 2%. Tăng khi bé bấm `Y TẾ`.
+* Mọi chỉ số luôn được giới hạn trong 0–100%.
 * `Gold` (Vàng): Nhận được khi hoàn thành công việc (+10 đến +20 Vàng/việc).
 * `Streak` (Chuỗi ngày ngoan): Đếm số ngày liên tiếp hoàn thành 100% việc được giao.
 
+* **Hiệu ứng nút tương tác (trừ Vàng trước, không đủ Vàng thì từ chối và không đổi chỉ số):**
+
+| Nút | Action | Giá | Hiệu ứng |
+| --- | --- | --- | --- |
+| `ĂN` | `FEED` | 10 Vàng | `Energy` +30%, `Heart` +5% |
+| `CHƠI` | `PLAY` | 10 Vàng | `Heart` +15%, `Energy` −5% (chơi làm đói) |
+| `Y TẾ` | `HEAL` | 15 Vàng | `Health` +30% |
+
+* **Trạng thái thú cưng (`pet_state`):** Backend tính từ `Heart`, `Energy`, `Health` và giờ hiện tại mỗi lần render. Xét lần lượt từ trên xuống, **lấy trạng thái đầu tiên thỏa điều kiện**:
+
+| Ưu tiên | `state` | Tên | Điều kiện | Hình vẽ |
+| --- | --- | --- | --- | --- |
+| 1 | `sick` | Ốm | `Health` < 30% | Nằm bẹp, mặt hơi xanh, khăn chườm trán, nhiệt kế, mắt lờ đờ |
+| 2 | `sleep` | Ngủ | Ban đêm 21:30–06:30 (giờ Việt Nam) | Cuộn tròn, mắt nhắm, "Zzz", mũ ngủ |
+| 3 | `starving` | Đói lả | `Energy` < 15% | Nằm sấp, mắt xoắn @@, bát ăn rỗng |
+| 4 | `hungry` | Đói | `Energy` < 35% | Ngồi, chảy dãi, bong bóng nghĩ có đùi gà, chữ "ọc ọc" |
+| 5 | `sad` | Buồn | `Heart` < 30% | Tai cụp, giọt nước mắt, đám mây mưa nhỏ trên đầu |
+| 6 | `bored` | Chán | `Heart` < 55% | Mặt phẳng, mắt lim dim, bong bóng "..." |
+| 7 | `ecstatic` | Siêu vui | Cả 3 chỉ số ≥ 85% | Nhảy lên, tim hồng bay quanh, lấp lánh |
+| 8 | `happy` | Vui | Cả 3 chỉ số ≥ 60% | Mắt cong ^^, miệng cười, đuôi vẫy |
+| 9 | `normal` | Bình thường | Không thỏa các điều kiện trên | Tư thế ngồi chuẩn, mặt bình thường |
+
+* `sick` đứng trước `sleep` để phụ huynh/bé luôn thấy thú cưng cần chữa, kể cả ban đêm. Ngoài 9 trạng thái trên, ban đêm không hiển thị trạng thái khác.
+* **Trạng thái phản ứng tạm thời:** Chỉ dùng cho màn hình trả về từ `POST /api/v1/action/interact` thành công, ghi đè trạng thái tính theo chỉ số:
+
+| Action | `state` | Hình vẽ |
+| --- | --- | --- |
+| `FEED` | `eating` | Ôm bát ăn, má phồng |
+| `PLAY` | `playing` | Vờn quả bóng len |
+| `HEAL` | `healing` | Dán băng cá nhân, chữ thập xanh lấp lánh |
+
+* Lần làm mới kế tiếp bằng `screen_url` (tự động sau 60 giây hoặc khi chuyển màn hình) quay về trạng thái tính theo chỉ số; backend không lưu trạng thái phản ứng. Interact bị từ chối (không đủ Vàng) không hiển thị phản ứng.
+
 
 * **API Xử lý Tương tác Game:**
-* `POST /api/v1/action/interact`: Nhận `{ "child": "AN", "action": "FEED" | "PLAY" | "HEAL" }`. Trừ Vàng, cộng điểm `Heart`, trả về dữ liệu màn hình mới.
+* `POST /api/v1/action/interact`: Nhận `{ "child": "AN", "action": "FEED" | "PLAY" | "HEAL" }`. Trừ Vàng, áp dụng hiệu ứng theo bảng nút tương tác, trả về màn hình mới với trạng thái phản ứng tạm thời.
 * `POST /api/v1/action/complete-task`: Nhận `{ "child": "AN", "task_id": 101 }`. Đổi trạng thái task thành "Đã xong", cộng `EXP` + `Gold`, kiểm tra lên cấp/tiến hóa và trả về dữ liệu màn hình mới.
 * `GET /api/v1/screen/main`: Trả màn hình chính.
 * `GET /api/v1/screen/tasks?child=1&date=YYYY-MM-DD`: Trả màn hình việc cho trẻ/ngày. Có thể dùng `date=prev` hoặc `date=next` kèm `from=YYYY-MM-DD` để chuyển từ ngày đang xem, không luôn tính từ hôm nay.
@@ -55,7 +90,7 @@ Xây dựng module vẽ giao diện khung hình $480 \times 320$ px và xuất r
 * **Màn hình chính (Split-Screen 2 Bé):**
 * Kích thước: $480 \times 320$ px.
 * Chia đôi màn hình: Nửa trái (Bé 1), Nửa phải (Bé 2).
-* Hiển thị: Thanh trạng thái TopBar, Ảnh thú cưng/Phòng ngủ, 3 thanh chỉ số (Tim, Năng lượng, Vàng) và 8 Nút cảm ứng dưới đáy (`ĂN`, `CHƠI`, `Y TẾ`, `VIỆC` cho mỗi bé).
+* Hiển thị: Thanh trạng thái TopBar, Ảnh thú cưng/Phòng ngủ, 3 thanh chỉ số (Tim, Năng lượng/No, Sức khỏe), số Vàng và 8 Nút cảm ứng dưới đáy (`ĂN`, `CHƠI`, `Y TẾ`, `VIỆC` cho mỗi bé).
 
 
 * **Màn hình Công việc (Task Screen cho 1 Bé):**
@@ -102,7 +137,7 @@ Xây dựng module vẽ giao diện khung hình $480 \times 320$ px và xuất r
 * `api` phải là đường dẫn tương đối bắt đầu bằng `/api/v1/` trên server đã cấu hình; client không thực thi URL ngoài hoặc đường dẫn vượt phạm vi này.
 * `method` bắt buộc là `GET` hoặc `POST`. GET không có `body`; POST có `body` là JSON object và gửi `Content-Type: application/json`.
 * Không còn trường `action` ở cấp hotspot. Trường `action` trong **body của API interact** (ví dụ `{ "child": 1, "action": "FEED" }`) là dữ liệu nghiệp vụ do backend xử lý; client gửi nguyên body, không phân tích FEED/PLAY/HEAL.
-* `id` chỉ định danh vùng để log. `taskId` chỉ đánh dấu ô việc để phản hồi tick xanh tại chỗ, không dùng để dựng request.
+* `id` chỉ định danh vùng để log. `taskId` là metadata ô việc, không dùng để dựng request hoặc suy luận trạng thái checkbox trên ESP32.
 * Mỗi màn hình tối đa 12 hotspots; lưới 8 việc và 3 nút điều hướng cần 11. Tọa độ phải nằm trong khung 480×320.
 * Backend giữ trường `screen` lồng trong phản hồi POST để hỗ trợ consumer cũ; client mới dùng dữ liệu màn hình ở cấp cao nhất.
 * **Thay đổi không tương thích với firmware dùng tên action cũ:** cập nhật backend, nạp firmware mới và tải lại emulator cùng đợt.
@@ -119,10 +154,10 @@ static/assets/pets/{pet_type}/{stage}_{state}.png
 
 * **Cấu trúc File Asset:**
 * `{stage}`: `egg`, `baby`, `adult`, `ultimate`.
-* `{state}`: `happy`, `sad`, `sleep`.
+* `{state}`: 9 trạng thái theo chỉ số `sick`, `sleep`, `starving`, `hungry`, `sad`, `bored`, `ecstatic`, `happy`, `normal` và 3 trạng thái phản ứng `eating`, `playing`, `healing` (xem mục Trạng thái thú cưng).
 
 
-* **Logic ghép ảnh:** Hàm `get_pet_sprite()` truy vấn `level`, `heart`, `energy`, `is_night` để lấy file PNG tương ứng đè lên phông nền phòng ngủ trước khi nén thành file JPEG $480 \times 320$ px gửi cho ESP32.
+* **Logic ghép ảnh:** Hàm `get_pet_sprite()` nhận `level` và `state` đã tính (từ `heart`, `energy`, `health`, giờ hiện tại hoặc action vừa thực hiện) để lấy file PNG tương ứng đè lên phông nền phòng ngủ trước khi nén thành file JPEG $480 \times 320$ px gửi cho ESP32.
 * **Dọn ảnh render:** Server chạy schedule mỗi 24 giờ từ lúc khởi động, xóa riêng file JPEG `static/renders/screen_<hash>.jpg` có thời gian sửa đổi cũ ít nhất 24 giờ. Không xóa ảnh vừa tạo/render lại, sprite PNG, file tạm hoặc thư mục con; log kết quả/lỗi và dừng timer khi server tắt. Do quét định kỳ, ảnh có thể tồn tại gần 48 giờ.
 
 ---
@@ -155,13 +190,13 @@ static/assets/pets/{pet_type}/{stage}_{state}.png
 * **Lấy dữ liệu:** Gửi HTTP GET tới `server_url + "/api/v1/screen/main"` khi khởi động. Các lần tự làm mới dùng `server_url + screen_url` do backend trả về.
 * **Tải & Render ảnh:** Lấy `image_url` từ JSON, dùng `HTTPClient` tải JPEG, giải mã bằng `TJpgDec` và đẩy ra màn hình bằng `TFT_eSPI` trong triển khai hiện tại. API key chỉ gửi trong request API, không gửi kèm URL ảnh.
 * **Lưu Hotspots:** Parse và lưu tối đa 12 vùng trong RAM, gồm tọa độ, `api`, `method`, `body` và metadata phản hồi cục bộ.
-* **Optimistic UI (Phản hồi tức thì trong 1ms):**
+* **Phản hồi cảm ứng cục bộ (không chờ API):**
 * Khi bé chạm cảm ứng tại tọa độ $(X, Y)$:
 * Chạy vòng lặp duyệt `currentHotspots`: Nếu $(X, Y)$ nằm trong $[x1, y1, x2, y2]$:
 1. **Phát âm thanh:** Kích hoạt Buzzer kêu `Beep!` (2000Hz, 100ms).
-2. **Vẽ đè tại chỗ (1ms):** Nếu là ô Task, tô màu xanh lá đè lên ô checkbox lập tức.
+2. **Highlight tại chỗ:** Vẽ viền trắng/vàng bên trong mọi hotspot được nhấn (ô việc, điều hướng, tương tác thú), giữ trong lúc chờ request. Không tự đổi checkbox; ảnh server quyết định trạng thái thật.
 3. **Gửi Request ngầm:** Đưa request vào tác vụ FreeRTOS nền. Gọi `server_url + hotspot.api` bằng `hotspot.method` và gửi nguyên `hotspot.body` nếu là POST. Không có switch/if theo FEED, OPEN_TASKS, PREV_DAY, NEXT_DAY hoặc ID nút để chọn API.
-4. **Cập nhật màn hình:** Nhận gói JSON + JPEG mới từ Server trả về và vẽ lại khung hình hoàn chỉnh.
+4. **Cập nhật màn hình:** Nhận gói JSON + JPEG mới từ Server trả về và vẽ lại khung hình hoàn chỉnh, xóa highlight. Giữ JPEG hiện tại trong RAM để khôi phục khi không gửi được request hoặc request lỗi, rồi hiện thông báo lỗi.
 
 * **Điều phối:** Trong khi request đang xử lý, không nhận thêm thao tác; log rõ lý do bỏ qua. Tự làm mới mỗi 60 giây; khi lỗi, chờ ít nhất 10 giây sau khi request kết thúc trước khi tự thử lại. Lấy mốc thời gian sau khi xử lý/vẽ kết quả để tránh phép trừ unsigned với timestamp cũ gây vòng lặp tải liên tục.
 * **Tọa độ cảm ứng:** Gốc trái trên `(0,0)`, phải dưới `(479,319)`. Với XPT2046 rotation 1 hiện tại, raw X quy đổi thành X màn hình đảo chiều; raw Y thành Y màn hình, không hoán đổi hai trục.
@@ -199,7 +234,8 @@ ID trẻ `1`, task `101` và ngày trong bảng chỉ là ví dụ. Backend xu�
 6. **Test POST:** Hoàn thành việc phải nhận screen TASK đã cập nhật trực tiếp từ POST; interact nhận screen MAIN. Không cần thêm GET theo suy luận phía client; gửi lại task không thưởng trùng.
 7. **Test pending và retry:** Khi chờ API/JPEG, chạm tiếp bị bỏ qua có log; sau hoàn tất nhận touch lại. Lỗi mạng không gây vòng lặp request liên tục.
 8. **Test tọa độ:** Chạm bốn góc phải tương ứng trái trên `(0,0)`, phải trên `(479,0)`, trái dưới `(0,319)`, phải dưới `(479,319)` gần đúng trong sai số calibration.
-9. **Test hợp đồng sai:** Từ chối hotspot thiếu API/method, URL ngoài `/api/v1/`, method không hỗ trợ, body không hợp lệ hoặc vùng vượt kích thước màn hình; không gửi khóa thiết bị ra ngoài server đã cấu hình.
+9. **Test trạng thái thú cưng:** Đặt chỉ số ở từng ngưỡng (ví dụ `Health`=29% → `sick` kể cả ban đêm; `Energy`=14% ban ngày → `starving`; `Heart`=29% với `Energy` đủ → `sad`; cả 3 chỉ số 85% → `ecstatic`) và kiểm tra đúng sprite. Bấm `ĂN` thành công phải trả sprite `eating`; GET `screen_url` ngay sau đó trả lại trạng thái theo chỉ số. Ban đêm `Energy` không giảm.
+10. **Test hợp đồng sai:** Từ chối hotspot thiếu API/method, URL ngoài `/api/v1/`, method không hỗ trợ, body không hợp lệ hoặc vùng vượt kích thước màn hình; không gửi khóa thiết bị ra ngoài server đã cấu hình.
 
 ---
 

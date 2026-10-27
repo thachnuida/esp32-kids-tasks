@@ -250,14 +250,43 @@ bool screen_service_download_image(const String &imageUrl,
                        : String("Tải ảnh thất bại, HTTP ") + status;
     return false;
   }
-  const String bytes = http.getString();
+  const int length = http.getSize();
+  constexpr int kMaxJpegBytes = 200000;
+  if (length < 4 || length > kMaxJpegBytes) {
+    http.end();
+    error = "Kích thước ảnh từ server không hợp lệ";
+    return false;
+  }
+  // Stream straight into one buffer; String + vector copies exhaust the heap.
+  jpeg.clear();
+  jpeg.shrink_to_fit();
+  try {
+    jpeg.resize(length);
+  } catch (const std::bad_alloc &) {
+    http.end();
+    error = "Không đủ bộ nhớ cho ảnh";
+    return false;
+  }
+  uint8_t *buffer = jpeg.data();
+  WiFiClient *stream = http.getStreamPtr();
+  int received = 0;
+  uint32_t lastData = millis();
+  while (received < length && millis() - lastData < kHttpTimeoutMs) {
+    const int chunk = stream->readBytes(buffer + received,
+                                        min(length - received, 1024));
+    if (chunk > 0) {
+      received += chunk;
+      lastData = millis();
+    } else {
+      delay(1);
+    }
+  }
   http.end();
-  if (bytes.length() < 4 || static_cast<uint8_t>(bytes[0]) != 0xff
-      || static_cast<uint8_t>(bytes[1]) != 0xd8) {
+  if (received != length || buffer[0] != 0xff || buffer[1] != 0xd8) {
+    jpeg.clear();
     error = "Server không trả về ảnh JPEG hợp lệ";
     return false;
   }
-  jpeg.assign(bytes.begin(), bytes.end());
   return true;
 }
 
