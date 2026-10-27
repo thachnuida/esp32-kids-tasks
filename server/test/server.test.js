@@ -626,6 +626,41 @@ test('health drops while starving or very sad, recovers when cared for, and butt
   assert.equal(fed.heart, 60);
 });
 
+test('parents can view and edit pet stats from the admin API', async t => {
+  const f = await fixture(t);
+  const first = await f.child('Bé An');
+  const second = await f.child('Bé Bình');
+  const hidden = await f.child('Bé Cúc');
+  await f.request(`/children/${hidden}`, { method: 'PUT', body: { name: 'Bé Cúc', active: false } });
+
+  const dashboard = (await f.request('/dashboard')).body;
+  const pets = Object.fromEntries(dashboard.all_children.map(child => [child.id, child.pet]));
+  assert.equal(pets[first].health, 100);
+  assert.match(pets[first].sprite, /^\/static\/assets\/pets\/kid0\/animal_lv01_\w+\.png$/);
+  assert.match(pets[second].sprite, /^\/static\/assets\/pets\/kid1\//);
+  assert.equal(pets[hidden].sprite, null);
+  assert.equal((await fetch(`${f.base}${pets[first].sprite}`)).status, 200);
+
+  const updated = await f.request(`/children/${first}/pet`, {
+    method: 'PUT', body: { heart: 20, energy: 10, health: 25, gold: 99, exp: 450 },
+  });
+  assert.equal(updated.status, 200);
+  assert.deepEqual((({ heart, energy, health, gold, exp, level, stage }) =>
+    ({ heart, energy, health, gold, exp, level, stage }))(updated.body),
+  { heart: 20, energy: 10, health: 25, gold: 99, exp: 450, level: 6, stage: 'adult' });
+  const after = (await f.request('/dashboard')).body.all_children.find(child => child.id === first).pet;
+  assert.equal(after.state, 'sick');
+  assert.match(after.sprite, /kid0\/animal_lv06_sick\.png$/);
+
+  const partial = await f.request(`/children/${first}/pet`, { method: 'PUT', body: { health: 90 } });
+  assert.equal(partial.body.health, 90);
+  assert.equal(partial.body.heart, 20);
+  for (const body of [{}, { heart: 101 }, { energy: -1 }, { gold: 1.5 }, { exp: '5' }]) {
+    assert.equal((await f.request(`/children/${first}/pet`, { method: 'PUT', body })).status, 400, JSON.stringify(body));
+  }
+  assert.equal((await f.request(`/children/${first}/pet`, { method: 'PUT', body: { heart: 50 }, auth: false })).status, 401);
+});
+
 test('emulator is served without exposing device credentials and uses same-origin static assets', async t => {
   const f = await fixture(t);
   for (const path of ['/emulator', '/emulator/']) {

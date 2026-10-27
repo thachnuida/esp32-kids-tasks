@@ -254,7 +254,7 @@ bool screen_service_download_image(const String &imageUrl,
     return false;
   }
   const int length = http.getSize();
-  constexpr int kMaxJpegBytes = 200000;
+  constexpr int kMaxJpegBytes = 49152;
   if (length < 4 || length > kMaxJpegBytes) {
     http.end();
     error = "Kích thước ảnh từ server không hợp lệ";

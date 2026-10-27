@@ -3,7 +3,7 @@ import { createHash, randomBytes, scryptSync, timingSafeEqual } from 'node:crypt
 import { fileURLToPath } from 'node:url';
 import { HttpError } from './store.js';
 import { validDate, weekStart } from './time.js';
-import { renderMainScreen, renderTaskScreen } from './render.js';
+import { animalSpriteUrl, petState, renderMainScreen, renderTaskScreen } from './render.js';
 
 const hash = value => createHash('sha256').update(value).digest('hex');
 const equal = (a, b) => timingSafeEqual(createHash('sha256').update(a).digest(), createHash('sha256').update(b).digest());
@@ -297,8 +297,16 @@ export function createApp({ store, parentPassword, deviceApiKey, cookieSecure = 
   });
   app.get('/api/dashboard', (req, res) => {
     const snapshot = store.snapshot(true);
+    // The ESP32 shows the first two active children: left uses kid0's animal, right uses kid1's.
+    const slots = snapshot.children.filter(child => child.active).slice(0, 2).map(child => child.id);
+    const children = snapshot.children.map(child => {
+      const state = petState(child.pet);
+      const slot = slots.indexOf(child.id);
+      return { ...child, pet: { ...child.pet, state, sprite: slot < 0 ? null
+        : animalSpriteUrl(slot, child.pet.level, state) ?? null } };
+    });
     res.json({
-      ...snapshot, all_children: snapshot.children,
+      ...snapshot, children, all_children: children,
       all_rewards: store.all('SELECT * FROM rewards ORDER BY id'),
     });
   });
@@ -316,6 +324,18 @@ export function createApp({ store, parentPassword, deviceApiKey, cookieSecure = 
       text(req.body.name, 'Tên trẻ', 80), flag(req.body.active), childId);
     store.maintain();
     res.json(store.child(childId));
+  });
+  app.put('/api/children/:id/pet', (req, res) => {
+    const childId = id(req.params.id);
+    store.child(childId);
+    const limits = { heart: [0, 100, 'Tim'], energy: [0, 100, 'Năng lượng'], health: [0, 100, 'Sức khỏe'],
+      gold: [-1000000, 1000000, 'Vàng'], exp: [0, 10000000, 'EXP'] };
+    const fields = {};
+    for (const [key, [min, max, name]] of Object.entries(limits)) {
+      if (req.body[key] !== undefined) fields[key] = integer(req.body[key], name, min, max);
+    }
+    if (!Object.keys(fields).length) throw new HttpError(400, 'Không có chỉ số thú cưng hợp lệ để cập nhật.');
+    res.json(store.updatePet(childId, fields));
   });
   app.get('/api/children/:id/templates', (req, res) => {
     const childId = id(req.params.id);

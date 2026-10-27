@@ -366,6 +366,33 @@ export class Store {
     });
   }
 
+  // Parent override from the admin page. Settles elapsed decay first, then restarts the
+  // timer of each edited stat so the new value is not immediately decayed.
+  updatePet(childId, fields) {
+    this.pet(childId);
+    this.transaction(() => {
+      const now = this.timestamp();
+      const sets = [];
+      const values = [];
+      for (const stat of ['heart', 'energy', 'health']) {
+        if (fields[stat] === undefined) continue;
+        sets.push(`${stat}=?`, `${stat}_updated_at=?`);
+        values.push(fields[stat], now);
+        if (stat === 'energy') sets.push('energy_day_ticks=0');
+      }
+      if (fields.gold !== undefined) {
+        sets.push('gold=?');
+        values.push(fields.gold);
+      }
+      if (fields.exp !== undefined) {
+        sets.push('exp=?', 'level=?');
+        values.push(fields.exp, levelForExp(fields.exp));
+      }
+      if (sets.length) this.run(`UPDATE game_profiles SET ${sets.join(',')} WHERE child_id=?`, ...values, childId);
+    });
+    return this.pet(childId);
+  }
+
   interact(childId, action) {
     const effect = INTERACTIONS[action];
     if (!effect) throw new HttpError(400, 'Hành động tương tác không hợp lệ.');
@@ -434,6 +461,11 @@ export class Store {
   }
 
   close() { this.db.close(); }
+}
+
+// Same rule as task rewards: every 100 EXP is one level, starting at level 1.
+function levelForExp(exp) {
+  return Math.floor((exp + 99) / 100) + 1;
 }
 
 function petStage(level) {

@@ -19,6 +19,7 @@ constexpr int kBuzzerPin = 26;
 constexpr int kBacklightPin = 27;
 constexpr uint32_t kOfflineRetryMs = 10000;
 constexpr uint32_t kScreenRefreshMs = 60000;
+constexpr size_t kJpegBufferBytes = 49152;
 
 TFT_eSPI display;
 SPIClass touchSpi(HSPI);
@@ -83,7 +84,7 @@ bool fetch_and_draw(const String &path) {
     return false;
   }
 
-  std::vector<uint8_t> jpeg;
+  std::vector<uint8_t> &jpeg = activeJpeg;
   if (!BonbaUi::screen_service_download_image(nextScreen.imageUrl, jpeg, error)) {
     show_message(error, TFT_YELLOW);
     return false;
@@ -94,7 +95,6 @@ bool fetch_and_draw(const String &path) {
     return false;
   }
   activeScreen = nextScreen;
-  activeJpeg.swap(jpeg);
   hotspotHighlighted = false;
   log_screen_hotspots();
   lastFetchAt = millis();
@@ -194,6 +194,11 @@ bool config_button_held() {
 
 void setup() {
   Serial.begin(115200);
+  // Reserve both JPEG buffers before the heap fragments.
+  activeJpeg.reserve(kJpegBufferBytes);
+  std::vector<uint8_t> spare;
+  spare.reserve(kJpegBufferBytes);
+  BonbaUi::screen_service_recycle(std::move(spare));
   pinMode(kConfigPin, INPUT_PULLUP);
   pinMode(kBuzzerPin, OUTPUT);
   pinMode(kBacklightPin, OUTPUT);

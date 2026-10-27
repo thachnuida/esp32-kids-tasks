@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, writeFile, rename, unlink, readdir } from 'node:fs/promises';
 import { existsSync, lstatSync, unlinkSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import sharp from 'sharp';
 
@@ -123,6 +123,13 @@ export function get_animal_sprite(slot, level, state) {
   const name = `animal_lv${String(safeLevel).padStart(2, '0')}`;
   return [`${name}_${state}.png`, `${name}_normal.png`, `${name}.png`]
     .map(file => join(folder, file)).find(path => existsSync(path));
+}
+
+/** Browser URL of the animal sprite (for the admin page), or undefined when the set is missing. */
+export function animalSpriteUrl(slot, level, state) {
+  const path = get_animal_sprite(slot, level, state);
+  if (!path) return undefined;
+  return `/static/${relative(join(serverDirectory, 'static'), path).split(sep).join('/')}`;
 }
 
 async function petSpritePath(slot, pet, state) {

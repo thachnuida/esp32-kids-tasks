@@ -1,6 +1,12 @@
 const $ = selector => document.querySelector(selector);
 const esc = value => String(value).replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
 const weekdayNames = ['CN', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7'];
+const petStateNames = {
+  sick: 'Ốm', sleep: 'Đang ngủ', starving: 'Đói lả', hungry: 'Đói', sad: 'Buồn', bored: 'Chán',
+  ecstatic: 'Siêu vui', happy: 'Vui', normal: 'Bình thường',
+};
+const petStages = { egg: 'Trứng', baby: 'Em bé', adult: 'Trưởng thành', ultimate: 'Tối thượng' };
+const petStatFields = ['heart', 'energy', 'health', 'gold', 'exp'];
 let dashboard;
 let tasks = [];
 let templates = [];
@@ -103,6 +109,42 @@ function render() {
   for (const formId of ['task-form', 'template-form']) {
     $(`#${formId}`).querySelectorAll('input,button').forEach(el => { el.disabled = !selectedChild; });
   }
+  renderPet(child);
+}
+
+function bar(label, value, color) {
+  const percent = Math.max(0, Math.min(100, value));
+  return `<div class="bar"><span>${esc(label)}</span><span class="track"><span class="fill" data-percent="${percent}" data-color="${color}"></span></span><b>${percent}%</b></div>`;
+}
+
+function fillPetForm(pet) {
+  const form = $('#pet-form');
+  for (const key of petStatFields) form.elements[key].value = pet?.[key] ?? '';
+  form.dataset.child = selectedChild;
+  delete form.dataset.dirty;
+}
+
+function renderPet(child) {
+  const pet = child?.pet;
+  $('#pet-child-name').textContent = child?.name ?? 'trẻ đang chọn';
+  const sprite = $('#pet-sprite');
+  sprite.hidden = !pet?.sprite;
+  if (pet?.sprite && sprite.getAttribute('src') !== pet.sprite) sprite.src = pet.sprite;
+  sprite.alt = pet ? `${child.name}: ${petStateNames[pet.state] ?? pet.state}` : '';
+  $('#pet-summary').innerHTML = pet ? `<div class="state">${esc(petStateNames[pet.state] ?? pet.state)}</div>
+    <div class="meta">Cấp ${pet.level} · ${esc(petStages[pet.stage] ?? pet.stage)} · ${pet.exp} EXP · ${pet.gold} vàng</div>
+    ${bar('Tim', pet.heart, '#ed7186')}${bar('Năng lượng', pet.energy, '#54b990')}${bar('Sức khỏe', pet.health, '#4caf50')}
+    ${pet.sprite ? '' : '<p class="note">Chỉ 2 trẻ đầu tiên đang hiển thị trên ESP32 mới có hình thú cưng.</p>'}`
+    : empty('Chọn trẻ để xem thú cưng.');
+  // CSP forbids inline style attributes, so size the bars through the CSSOM.
+  $('#pet-summary').querySelectorAll('.fill').forEach(fill => {
+    fill.style.width = `${fill.dataset.percent}%`;
+    fill.style.background = fill.dataset.color;
+  });
+  const form = $('#pet-form');
+  form.querySelectorAll('input,button').forEach(el => { el.disabled = !pet; });
+  // Keep what the parent is typing; refresh the form only for a new child or untouched values.
+  if (form.dataset.child !== selectedChild || !form.dataset.dirty) fillPetForm(pet);
 }
 
 function renderHistory(redemptions) {
@@ -198,6 +240,21 @@ $('#bonus-form').addEventListener('submit', event => {
     bonusKeys.delete(key);
     form.reset();
   }, `Đã cộng ${amount} sao vào sao đã chốt.`);
+});
+$('#pet-form').addEventListener('input', event => { event.currentTarget.dataset.dirty = '1'; });
+$('#pet-reset').addEventListener('click', () => {
+  fillPetForm(dashboard?.all_children.find(item => String(item.id) === selectedChild)?.pet);
+});
+$('#pet-form').addEventListener('submit', event => {
+  event.preventDefault();
+  if (busy || !selectedChild) return;
+  const form = event.target;
+  const childId = selectedChild;
+  const data = Object.fromEntries(petStatFields.map(key => [key, Number(form.elements[key].value)]));
+  perform(async () => {
+    await api(`/children/${childId}/pet`, 'PUT', data);
+    delete form.dataset.dirty;
+  }, 'Đã cập nhật chỉ số thú cưng.');
 });
 $('#apply-templates').addEventListener('click', () => {
   const childId = selectedChild;
