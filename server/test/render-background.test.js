@@ -56,3 +56,20 @@ test('each screen slot uses its own animal set, clamped to level 20', async () =
   assert.match(get_animal_sprite(1, 37, 'sleep'), /animal_lv20_sleep\.png$/);
   assert.equal(get_animal_sprite(5, 1, 'normal'), undefined);
 });
+
+test('pet speech lines: 100-200 lines, at most 5 words, stable for 10 minutes', async () => {
+  const { PET_QUOTES, TIME_GREETINGS, pickPetQuote } = await import('../src/pet-quotes.js');
+  const lines = [...Object.values(PET_QUOTES).flat(), ...TIME_GREETINGS.flatMap(slot => slot.quotes)];
+  assert.ok(lines.length >= 100 && lines.length <= 200, `${lines.length} lines`);
+  for (const line of lines) assert.ok(line.trim().split(/\s+/).length <= 5, line);
+  for (const state of ['sick', 'sleep', 'starving', 'hungry', 'sad', 'bored', 'ecstatic', 'happy',
+    'normal', 'eating', 'playing', 'healing']) assert.ok(PET_QUOTES[state].length >= 10, state);
+
+  const at = new Date('2026-10-27T03:01:00Z');
+  const quote = pickPetQuote('hungry', 1, at);
+  assert.ok(PET_QUOTES.hungry.includes(quote));
+  assert.equal(pickPetQuote('hungry', 1, new Date('2026-10-27T03:09:59Z')), quote);
+  const morning = new Set(Array.from({ length: 300 }, (_, i) =>
+    pickPetQuote('normal', i, new Date('2026-10-27T01:00:00Z'))));
+  assert.ok([...morning].some(line => TIME_GREETINGS[0].quotes.includes(line)), 'morning greetings appear');
+});

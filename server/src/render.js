@@ -4,6 +4,7 @@ import { existsSync, lstatSync, unlinkSync } from 'node:fs';
 import { dirname, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import sharp from 'sharp';
+import { pickPetQuote } from './pet-quotes.js';
 
 const serverDirectory = fileURLToPath(new URL('../', import.meta.url));
 const renderDirectory = join(serverDirectory, 'static', 'renders');
@@ -138,6 +139,18 @@ async function petSpritePath(slot, pet, state) {
   const legacyState = ['sleep', 'sick', 'starving'].includes(state) ? 'sleep'
     : ['sad', 'bored', 'hungry'].includes(state) ? 'sad' : 'happy';
   return get_pet_sprite(pet.stage, legacyState);
+}
+
+// Speech bubble in the gap between the level line and the pet's head, tail pointing down.
+function speechBubble(centerX, text) {
+  const textWidth = Math.min(212, Math.ceil([...text].length * 6.6) + 18);
+  const x = Math.round(centerX - textWidth / 2);
+  return `<g>
+    <rect x="${x}" y="66" width="${textWidth}" height="19" rx="9" fill="#fffaf0" stroke="#5f4006" stroke-width="1.5"/>
+    <path d="M${centerX - 5} 84.2 L${centerX} 90 L${centerX + 5} 84.2" fill="#fffaf0" stroke="#5f4006" stroke-width="1.5" stroke-linejoin="round"/>
+    <rect x="${centerX - 4}" y="83" width="8" height="2" fill="#fffaf0"/>
+    <text x="${centerX}" y="79.5" text-anchor="middle" style="font-family:Arial,sans-serif;font-size:12px;font-weight:bold;fill:#3b2a1a">${escapeXml(text)}</text>
+  </g>`;
 }
 
 function meter(x, y, label, value, color, width = 86) {
@@ -286,7 +299,11 @@ export async function renderMainScreen(children, selectedDate, { reaction, now =
   const sprites = spritePaths.map((input, index) => ({
     input, left: index * 240 + 60, top: 70, width: 120, height: 120,
   }));
-  const image = await writeJpeg(svg, sprites);
+  // Bubbles go on a separate layer above the sprites so props at the top of a sprite never hide them.
+  const bubbles = visible.map((child, index) =>
+    speechBubble(index * 240 + 120, pickPetQuote(states[index], child.id, now))).join('');
+  const overlay = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">${bubbles}</svg>`;
+  const image = await writeJpeg(svg, sprites, overlay);
   return { image, hotspots, screen_url: '/api/v1/screen/main' };
 
 }
@@ -354,7 +371,7 @@ export async function renderTaskScreen(child, tasks, selectedDate) {
     screen_url: `/api/v1/screen/tasks?child=${child.id}&date=${selectedDate}` };
 }
 
-async function writeJpeg(svg, sprites = []) {
+async function writeJpeg(svg, sprites = [], overlaySvg) {
   await mkdir(renderDirectory, { recursive: true });
   let pipeline = sharp(Buffer.from(svg)).resize(width, height);
   if (sprites.length) {
@@ -365,6 +382,7 @@ async function writeJpeg(svg, sprites = []) {
         : await readFile(sprite.input),
       left: sprite.left, top: sprite.top,
     })));
+    if (overlaySvg) composites.push({ input: Buffer.from(overlaySvg), left: 0, top: 0 });
     pipeline = pipeline.composite(composites);
   }
   const buffer = await pipeline.jpeg({ quality: 88 }).toBuffer();
