@@ -277,28 +277,30 @@ export async function renderTaskScreen(child, tasks, selectedDate) {
     const column = index % 2;
     const row = Math.floor(index / 2);
     const x = 10 + column * 235;
-    const y = 60 + row * 50;
+    const y = 80 + row * 50;
+    // ${task.completed ? `<path d="m${x + 12} ${y + 19} 4 4 7-8" fill="none" stroke="white" stroke-width="2"/>` : ''}
+    // <rect x="${x + 9}" y="${y + 11}" width="16" height="16" rx="4" fill="${task.completed ? '#55ad75' : '#fff'}" stroke="#81a293"/>
+      
     return `<rect x="${x}" y="${y}" width="225" height="38" rx="8" fill="${task.completed ? '#bcf8a0' : '#ffc89b'}" stroke="#5f4006be"/>
-      <rect x="${x + 9}" y="${y + 11}" width="16" height="16" rx="4" fill="${task.completed ? '#55ad75' : '#fff'}" stroke="#81a293"/>
-      ${task.completed ? `<path d="m${x + 12} ${y + 19} 4 4 7-8" fill="none" stroke="white" stroke-width="2"/>` : ''}
+      
       <text x="${x + 33}" y="${y + 25}" class="task">${escapeXml(String(task.title).slice(0, 28))}</text>
       `;
   }).join('');
   const hotspots = [
-    { id: 'BTN_PREV_DAY', x1: 72, y1: 16, x2: 129, y2: 35,
+    { id: 'BTN_PREV_DAY', x1: 72, y1: 16, x2: 129, y2: 50,
       api: `/api/v1/screen/tasks?child=${child.id}&date=prev&from=${selectedDate}`, method: 'GET' },
-    { id: 'BTN_NEXT_DAY', x1: 349, y1: 16, x2: 406, y2: 35,
+    { id: 'BTN_NEXT_DAY', x1: 349, y1: 16, x2: 406, y2: 50,
       api: `/api/v1/screen/tasks?child=${child.id}&date=next&from=${selectedDate}`, method: 'GET' },
     ...tasks.slice(0, 8).map((task, index) => {
       const column = index % 2;
       const row = Math.floor(index / 2);
       const x = 10 + column * 235;
-      const y = 60 + row * 50;
+      const y = 80 + row * 50;
       return { id: `TASK_${task.id}`, x1: x, y1: y, x2: x + 225, y2: y + 38, taskId: task.id,
         api: task.completed ? '/api/v1/action/uncomplete-task' : '/api/v1/action/complete-task', method: 'POST',
         body: { child: child.id, task_id: task.id, return_screen: 'tasks' } };
     }),
-    { id: 'BTN_BACK_HOME', x1: 413, y1: 16, x2: 463, y2: 35,
+    { id: 'BTN_BACK_HOME', x1: 413, y1: 16, x2: 463, y2: 50,
       api: '/api/v1/screen/main', method: 'GET' },
   ];
 
