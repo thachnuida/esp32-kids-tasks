@@ -1,16 +1,39 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, readFile, writeFile, rename, unlink } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
+import { mkdir, readFile, writeFile, rename, unlink, readdir } from 'node:fs/promises';
+import { existsSync, lstatSync, unlinkSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import sharp from 'sharp';
 
 const serverDirectory = fileURLToPath(new URL('../', import.meta.url));
 const renderDirectory = join(serverDirectory, 'static', 'renders');
+export const RENDER_RETENTION_MS = 24 * 60 * 60 * 1000;
 const width = 480;
 const height = 320;
 const spriteJobs = new Map();
 let defaultAssetsJob;
+
+export async function cleanupRenderedImages(directory = renderDirectory, now = Date.now()) {
+  let entries;
+  try {
+    entries = await readdir(directory, { withFileTypes: true });
+  } catch (error) {
+    if (error.code === 'ENOENT') return 0;
+    throw error;
+  }
+  let deleted = 0;
+  for (const entry of entries) {
+    if (!entry.isFile() || !/^screen_[a-f0-9]{20}\.jpg$/.test(entry.name)) continue;
+    const path = join(directory, entry.name);
+    // Keep the age check and deletion together so a render cannot refresh the file between them.
+    const stats = lstatSync(path);
+    if (stats.isFile() && now - stats.mtimeMs >= RENDER_RETENTION_MS) {
+      unlinkSync(path);
+      deleted++;
+    }
+  }
+  return deleted;
+}
 
 const escapeXml = value => String(value ?? '').replace(/[&<>"']/g, character => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;',
@@ -91,8 +114,11 @@ function spriteMarkup(pet, x, y) {
 }
 
 function meter(x, y, label, value, color, width = 86) {
-  return `<text x="${x}" y="${y}" class="small">${label}</text><rect x="${x}" y="${y + 5}" width="${width}" height="8" rx="4" fill="#e8e7e1"/>
-    <rect x="${x}" y="${y + 5}" width="${Math.round(width * Math.max(0, Math.min(100, value)) / 100)}" height="8" rx="4" fill="${color}"/>`;
+  return `  
+    <rect x="${x}" y="${y + 5}" width="${width}" height="8" rx="4" fill="#e8e7e1"/>
+    <rect x="${x}" y="${y + 5}" width="${Math.round(width * Math.max(0, Math.min(100, value)) / 100)}" height="8" rx="4" fill="${color}"/>
+    
+    `;
 }
 
 function button(x, y, label, fill, textColor = '#fff', w = 51) {
@@ -100,7 +126,57 @@ function button(x, y, label, fill, textColor = '#fff', w = 51) {
     <text x="${x + w / 2}" y="${y + 20}" text-anchor="middle" class="button" fill="${textColor}">${escapeXml(label)}</text>`;
 }
 
+/**
+ * Write text at center of the box in vertical and horizontal alignment
+ * @param {*} box The bounding box to center the text within
+ * @param {*} text
+ * @param {*} options Additional options for text rendering (e.g., font size, color)
+ * @returns 
+ */
+function centerText(box, text, options = {}) {
+  const { fontSize = 16, color = '#000', fontWeight = 'normal' } = options;
+  const x = box.x + box.width / 2;
+  const y = box.y + box.height / 2 + fontSize / 2;
+  const result = `<text x="${x}" y="${y}" text-anchor="middle" style="fill:${color};font-size:${fontSize}px;font-weight:${fontWeight}">${escapeXml(text)}</text>`;
+  // console.log(result);
+  return result;
+}
+
+function rightText(box, text, options = {}) {
+  const { fontSize = 16, color = '#000', fontWeight = 'normal' } = options;
+  const x = box.x + box.width;
+  const y = box.y + box.height / 2 + fontSize / 2;
+  const result = `<text x="${x}" y="${y}" text-anchor="end" style="fill:${color};font-size:${fontSize}px;font-weight:${fontWeight}">${escapeXml(text)}</text>`;
+  return result;
+}
+
+function leftText(box, text, options = {}) {
+  const { fontSize = 16, color = '#000', fontWeight = 'normal' } = options;
+  const x = box.x;
+  const y = box.y + box.height / 2 + fontSize / 2;
+  const result = `<text x="${x}" y="${y}" text-anchor="start" style="fill:${color};font-size:${fontSize}px;font-weight:${fontWeight}">${escapeXml(text)}</text>`;
+  return result;
+}
+
+function writeText(position = 'right' | 'left' | 'center', box, text, options = {}) {
+  if (position === 'right') {
+    return rightText(box, text, options);
+  } else if (position === 'left') {
+    return leftText(box, text, options);
+  } else {
+    return centerText(box, text, options);
+  }
+}
+
 export async function renderMainScreen(children, selectedDate) {
+  console.log(children);
+  // Convert Date to format "Thứ 2, <day>/<month>/<year>"
+  const daysOfWeek = ['Chủ nhật', 'Thứ 2', 'Thứ 3', 'Thứ 4', 'Thứ 5', 'Thứ 6', 'Thứ 7'];
+  selectedDate = new Date(selectedDate);
+  const dayOfWeek = daysOfWeek[selectedDate.getDay()];
+  const formattedDate = `${dayOfWeek}, ${selectedDate.getDate()}/${selectedDate.getMonth() + 1}/${selectedDate.getFullYear()}`;
+  const background = await sharp(join(serverDirectory, 'static', 'assets', 'screens', 'main.jpg'))
+    .resize(width, height, { fit: 'fill' }).jpeg().toBuffer();
   await ensureDefaultAssets();
   const visible = children.slice(0, 2);
   const spritePaths = await Promise.all(visible.map(child => {
@@ -108,37 +184,65 @@ export async function renderMainScreen(children, selectedDate) {
       : child.pet.heart < 30 ? 'sad' : 'happy';
     return get_pet_sprite(child.pet.stage, state);
   }));
+  const kidContentBoxes = [
+    // Kid 1
+    {
+      name: { x: 74, y: 14, width: 55, height: 19 },
+      star: { x: 33, y: 14, width: 32, height: 19 },
+      gold: { x: 186, y: 47, width: 30, height: 14 },
+      level: { x: 15, y: 49, width: 176, height: 14 },
+      heart: { x: 45, y: 195, width: 171, height: 17 },
+      energy: { x: 45, y: 217, width: 171, height: 17 },
+      health: { x: 45, y: 238, width: 171, height: 17 }
+    },
+    // Kid 2
+    {
+      name: { x: 351, y: 14, width: 55, height: 19 },
+      star: { x: 416, y: 14, width: 32, height: 19 },
+      gold: { x: 261, y: 47, width: 30, height: 14 },
+      level: { x: 289, y: 49, width: 176, height: 14 },
+      heart: { x: 282, y: 195, width: 171, height: 17 },
+      energy: { x: 282, y: 217, width: 171, height: 17 },
+      health: { x: 282, y: 238, width: 171, height: 17 }
+    }
+
+  ];
+
   const content = visible.map((child, index) => {
     const left = index * 240;
     const pet = child.pet;
     const state = pet.energy < 15 ? 'sleep' : pet.heart < 30 ? 'sad' : 'happy';
-    return `<rect x="${left + 5}" y="48" width="230" height="215" rx="15" fill="${index ? '#eff1ff' : '#f3f8f2'}"/>
-      <text x="${left + 16}" y="70" class="name">${escapeXml(child.name)}</text>
-      <text x="${left + 224}" y="70" text-anchor="end" class="small">Lv.${pet.level} · ${escapeXml(pet.stage.toUpperCase())}</text>
-      <path d="M${left + 12} 184h216v67H${left + 12}z" fill="#cfe5df"/>
-      <path d="M${left + 12} 207h216v44H${left + 12}z" fill="#b9d8d0"/>
-      <path d="M${left + 12} 184v-22l24-17 26 17v22m132 0v-22l20-15 22 15v22" fill="#fff5df"/>
+      //     ${meter(left + 16, 233, 'Tim', pet.heart, '#ed7186', 86)}
+      // ${meter(left + 115, 233, 'NL', pet.energy, '#54b990', 46)}
+    return `
+      ${centerText(kidContentBoxes[index].star, escapeXml(child.balance), { fontSize: 14, color: '#fff', fontWeight: 'bold' })}
+      ${centerText(kidContentBoxes[index].name, escapeXml(child.name), { fontSize: 14, color: '#fff', fontWeight: 'bold' })}
+      ${writeText(index == 0 ? 'right' : 'left', kidContentBoxes[index].gold, escapeXml(child.pet.gold), { fontSize: 14, color: '#facc00', fontWeight: 'bold' })}
+      
+      ${writeText(index == 0 ? 'left' : 'right', kidContentBoxes[index].level, 'Cấp độ: ' + pet.level + ' | Exp: ' + pet.exp, { fontSize: 14, color: '#facc00', fontWeight: 'bold' })}
+
+      
       ${spriteMarkup({ ...pet, state }, left + 120, 157)}
-      <text x="${left + 16}" y="214" class="small">EXP ${pet.exp} · Chuỗi ${pet.streak} ngày</text>
-      ${meter(left + 16, 233, 'Tim', pet.heart, '#ed7186', 86)}
-      ${meter(left + 115, 233, 'NL', pet.energy, '#54b990', 46)}
-      <text x="${left + 222}" y="246" text-anchor="end" class="small">🟡 ${pet.gold}</text>
-      ${button(left + 7, 274, 'ĂN', '#e9a43c')}
-      ${button(left + 64, 274, 'CHƠI', '#55ad8c')}
-      ${button(left + 121, 274, 'Y TẾ', '#7889d9')}
-      ${button(left + 178, 274, 'VIỆC', '#536c83')}`;
+
+      ${meter(kidContentBoxes[index].heart.x, kidContentBoxes[index].heart.y, 'Tim', pet.heart, '#ed7186', kidContentBoxes[index].heart.width)}
+      ${meter(kidContentBoxes[index].energy.x, kidContentBoxes[index].energy.y, 'NL', pet.energy, '#54b990', kidContentBoxes[index].energy.width)}
+      ${meter(kidContentBoxes[index].health.x, kidContentBoxes[index].health.y, 'HP', pet.health, '#4caf50', kidContentBoxes[index].health.width)}
+
+
+      
+      `;
   }).join('');
 
   const hotspots = [];
   visible.forEach((child, index) => {
-    const left = index * 240;
+    const left = index == 0 ? 23 : 261;
     const suffix = child.id;
     const buttons = [
-      ['FEED', left + 7], ['PLAY', left + 64],
-      ['HEAL', left + 121], ['TASKS', left + 178],
+      ['FEED', left], ['PLAY', left + 51],
+      ['HEAL', left + 100], ['TASKS', left + 152],
     ];
     for (const [name, x] of buttons) {
-      hotspots.push({ id: `BTN_${name}_${suffix}`, x1: x, y1: 274, x2: x + 51, y2: 305,
+      hotspots.push({ id: `BTN_${name}_${suffix}`, x1: x, y1: 260, x2: x + 43, y2: 307,
         ...(name === 'TASKS'
           ? { api: `/api/v1/screen/tasks?child=${child.id}`, method: 'GET' }
           : { api: '/api/v1/action/interact', method: 'POST', body: { child: child.id, action: name } }),
@@ -147,8 +251,10 @@ export async function renderMainScreen(children, selectedDate) {
   });
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">
     <style>text{font-family:Arial,sans-serif;fill:#283444}.small{font-size:10px;fill:#586674}.name{font-size:17px;font-weight:bold}.button{font-size:10px;font-weight:bold}</style>
-    <rect width="480" height="320" fill="#f8f7f1"/><rect width="480" height="39" fill="#30495c"/>
-    <text x="14" y="25" fill="white" style="fill:white;font-size:15px;font-weight:bold">BONBA · ${escapeXml(selectedDate)}</text>
+
+    <image width="480" height="320" href="data:image/jpeg;base64,${background.toString('base64')}"/>
+    
+    ${centerText({ x: 146, y: 16, width: 186, height: 19 }, formattedDate, { fontSize: 15, color: '#FFFFFF', fontWeight: 'bold' })}
     ${content || '<text x="240" y="165" text-anchor="middle">Chưa có hồ sơ trẻ</text>'}
   </svg>`;
   const sprites = spritePaths.map((input, index) => ({
@@ -156,6 +262,7 @@ export async function renderMainScreen(children, selectedDate) {
   }));
   const image = await writeJpeg(svg, sprites);
   return { image, hotspots, screen_url: '/api/v1/screen/main' };
+
 }
 
 export async function renderTaskScreen(child, tasks, selectedDate) {

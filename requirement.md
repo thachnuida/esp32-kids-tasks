@@ -122,6 +122,7 @@ static/assets/pets/{pet_type}/{stage}_{state}.png
 
 
 * **Logic ghép ảnh:** Hàm `get_pet_sprite()` truy vấn `level`, `heart`, `energy`, `is_night` để lấy file PNG tương ứng đè lên phông nền phòng ngủ trước khi nén thành file JPEG $480 \times 320$ px gửi cho ESP32.
+* **Dọn ảnh render:** Server chạy schedule mỗi 24 giờ từ lúc khởi động, xóa riêng file JPEG `static/renders/screen_<hash>.jpg` có thời gian sửa đổi cũ ít nhất 24 giờ. Không xóa ảnh vừa tạo/render lại, sprite PNG, file tạm hoặc thư mục con; log kết quả/lỗi và dừng timer khi server tắt. Do quét định kỳ, ảnh có thể tồn tại gần 48 giờ.
 
 ---
 

@@ -106,9 +106,9 @@ async function loadScreen(path, method = 'GET', body) {
   }
   const imageUrl = new URL(screen.image_url, location.href);
   // Render files belong to this server, even when PUBLIC_BASE_URL uses its LAN address.
-  if (!/^\/static\/renders\/screen_[a-f0-9]+\.jpg$/.test(imageUrl.pathname)) {
-    throw new Error('URL ảnh không thuộc thư mục render.');
-  }
+  // if (!/^\/static\/renders\/screen_[a-f0-9]+\.jpg$/.test(imageUrl.pathname)) {
+  //   throw new Error('URL ảnh không thuộc thư mục render.');
+  // }
   const image = new Image();
   await new Promise((resolve, reject) => {
     const timer = setTimeout(() => {

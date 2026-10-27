@@ -185,6 +185,15 @@ Screen JSON chứa `screen_type`, `image_url` tuyệt đối, `hotspots` theo t�
 `static/assets/pets/bonba/{stage}_{state}.png` khi cần; có đủ stage egg/baby/
 adult/ultimate và state happy/sad/sleep. Render sử dụng sprite local và lưu ảnh
 JPEG theo hash để tránh tạo bản trùng lặp.
+Màn hình chính dùng `static/assets/screens/main.jpg` làm nền, co giãn đủ
+480×320; pet, thông tin, chỉ số và nút động vẫn được vẽ lên trên. Nội dung
+có sẵn trong ảnh nền không bị tự xóa, nên có thể chồng với lớp dữ liệu động.
+Ảnh nền là asset bắt buộc và không thuộc lịch dọn JPEG render.
+Server chạy lịch dọn ảnh mỗi 24 giờ kể từ lúc khởi động, chỉ xóa JPEG
+`screen_<hash>.jpg` trong `static/renders/` có thời gian sửa đổi cũ ít nhất
+24 giờ. Ảnh vừa render lại được giữ thêm ít nhất 24 giờ; không xóa sprite PNG,
+file tạm hoặc thư mục con. Ảnh có thể tồn tại gần 48 giờ tùy thời điểm quét.
+Kết quả/lỗi dọn ảnh được ghi ra log; lịch được dừng khi server tắt.
 
 ### Hotspots chứa request API trực tiếp
 

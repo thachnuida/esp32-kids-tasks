@@ -3,6 +3,7 @@ import { dirname, resolve } from 'node:path';
 import { Store } from './store.js';
 import { createApp } from './app.js';
 import { nextMidnight } from './time.js';
+import { cleanupRenderedImages, RENDER_RETENTION_MS } from './render.js';
 
 const filename = resolve(process.env.DATABASE_PATH || './data/bonba.sqlite');
 mkdirSync(dirname(filename), { recursive: true });
@@ -22,6 +23,7 @@ const server = app.listen(port, process.env.HOST || '0.0.0.0', () => {
 server.on('error', error => {
   console.error('HTTP server failed:', error);
   clearTimeout(timer);
+  clearInterval(renderCleanupTimer);
   store.close();
   process.exitCode = 1;
 });
@@ -40,9 +42,16 @@ function schedule() {
 }
 schedule();
 
+const renderCleanupTimer = setInterval(() => {
+  cleanupRenderedImages()
+    .then(deleted => console.log(`Render cleanup: deleted ${deleted} JPEG files older than 24 hours.`))
+    .catch(error => console.error('Render cleanup failed; retrying in 24 hours:', error));
+}, RENDER_RETENTION_MS);
+
 for (const signal of ['SIGINT', 'SIGTERM']) {
   process.once(signal, () => {
     clearTimeout(timer);
+    clearInterval(renderCleanupTimer);
     server.close(() => store.close());
   });
 }
