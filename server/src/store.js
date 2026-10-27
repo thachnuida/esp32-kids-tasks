@@ -78,7 +78,7 @@ export class Store {
         level INTEGER NOT NULL DEFAULT 1 CHECK(level >= 1),
         heart INTEGER NOT NULL DEFAULT 100 CHECK(heart BETWEEN 0 AND 100),
         energy INTEGER NOT NULL DEFAULT 100 CHECK(energy BETWEEN 0 AND 100),
-        gold INTEGER NOT NULL DEFAULT 0 CHECK(gold >= 0),
+        gold INTEGER NOT NULL DEFAULT 0,
         streak INTEGER NOT NULL DEFAULT 0 CHECK(streak >= 0),
         last_streak_date TEXT,
         heart_updated_at TEXT NOT NULL,
@@ -88,9 +88,38 @@ export class Store {
       CREATE TABLE IF NOT EXISTS game_task_rewards (
         task_id INTEGER PRIMARY KEY REFERENCES tasks(id),
         child_id INTEGER NOT NULL REFERENCES children(id),
-        exp INTEGER NOT NULL, gold INTEGER NOT NULL, created_at TEXT NOT NULL
+        exp INTEGER NOT NULL, gold INTEGER NOT NULL, created_at TEXT NOT NULL,
+        active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0,1))
       );
     `);
+    this.transaction(() => {
+      const schema = this.get("SELECT sql FROM sqlite_master WHERE name='game_profiles'").sql;
+      if (/CHECK\s*\(\s*gold\s*>=\s*0\s*\)/i.test(schema)) {
+        this.db.exec(`
+          CREATE TABLE game_profiles_migrated (
+            child_id INTEGER PRIMARY KEY REFERENCES children(id) ON DELETE CASCADE,
+            exp INTEGER NOT NULL DEFAULT 0 CHECK(exp >= 0),
+            level INTEGER NOT NULL DEFAULT 1 CHECK(level >= 1),
+            heart INTEGER NOT NULL DEFAULT 100 CHECK(heart BETWEEN 0 AND 100),
+            energy INTEGER NOT NULL DEFAULT 100 CHECK(energy BETWEEN 0 AND 100),
+            gold INTEGER NOT NULL DEFAULT 0,
+            streak INTEGER NOT NULL DEFAULT 0 CHECK(streak >= 0),
+            last_streak_date TEXT,
+            heart_updated_at TEXT NOT NULL,
+            energy_updated_at TEXT NOT NULL,
+            energy_day_ticks INTEGER NOT NULL DEFAULT 0
+          );
+          INSERT INTO game_profiles_migrated
+            SELECT child_id,exp,level,heart,energy,gold,streak,last_streak_date,
+              heart_updated_at,energy_updated_at,energy_day_ticks FROM game_profiles;
+          DROP TABLE game_profiles;
+          ALTER TABLE game_profiles_migrated RENAME TO game_profiles;
+        `);
+      }
+      if (!this.all('PRAGMA table_info(game_task_rewards)').some(column => column.name === 'active')) {
+        this.db.exec('ALTER TABLE game_task_rewards ADD COLUMN active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0,1))');
+      }
+    });
   }
 
   all(sql, ...args) { return this.db.prepare(sql).all(...args); }
@@ -241,7 +270,7 @@ export class Store {
       this.run(`UPDATE tasks SET title=?,stars=?,time=?,completed=?,deleted=?,completed_at=?,updated_at=? WHERE id=?`,
         next.title, next.stars, next.time, Number(next.completed), Number(next.deleted),
         completedAt, this.timestamp(), id);
-      if (!task.completed && next.completed && !next.deleted) this.rewardGameTask(task);
+      this.rewardGameTask({ ...task, ...next });
       return this.get('SELECT * FROM tasks WHERE id=?', id);
     });
   }
@@ -253,14 +282,23 @@ export class Store {
   }
 
   rewardGameTask(task) {
+    const shouldReward = Boolean(task.completed && !task.deleted);
+    let reward = this.get('SELECT * FROM game_task_rewards WHERE task_id=?', task.id);
+    if (!reward && !shouldReward) return;
     this.ensureGameProfile(task.child_id);
-    if (this.get('SELECT 1 FROM game_task_rewards WHERE task_id=?', task.id)) return;
-    const exp = 100;
-    const gold = randomInt(10, 21);
-    this.run(`INSERT INTO game_task_rewards(task_id,child_id,exp,gold,created_at)
-      VALUES(?,?,?,?,?)`, task.id, task.child_id, exp, gold, this.timestamp());
+    if (!reward) {
+      this.run(`INSERT INTO game_task_rewards(task_id,child_id,exp,gold,created_at,active)
+        VALUES(?,?,?,?,?,0)`, task.id, task.child_id, 100, randomInt(10, 21), this.timestamp());
+      reward = this.get('SELECT * FROM game_task_rewards WHERE task_id=?', task.id);
+    }
+    if (Boolean(reward.active) === shouldReward) return;
+    const direction = shouldReward ? 1 : -1;
+    const exp = reward.exp * direction;
+    const gold = reward.gold * direction;
     this.run(`UPDATE game_profiles SET exp=exp+?,level=CAST((exp+?+99)/100 AS INTEGER)+1,
       gold=gold+? WHERE child_id=?`, exp, exp, gold, task.child_id);
+    this.run('UPDATE game_task_rewards SET active=? WHERE task_id=?', Number(shouldReward), task.id);
+    if (!shouldReward) return;
     const dayTasks = this.all(`SELECT completed,deleted FROM tasks WHERE child_id=? AND date=?
       AND deleted=0`, task.child_id, task.date);
     if (dayTasks.length && dayTasks.every(item => item.completed)) {

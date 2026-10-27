@@ -42,7 +42,8 @@ Hệ thống hoạt động theo mô hình **Server-Driven UI (Thin Client)**. B
 * `GET /api/v1/screen/main`: Trả màn hình chính.
 * `GET /api/v1/screen/tasks?child=1&date=YYYY-MM-DD`: Trả màn hình việc cho trẻ/ngày. Có thể dùng `date=prev` hoặc `date=next` kèm `from=YYYY-MM-DD` để chuyển từ ngày đang xem, không luôn tính từ hôm nay.
 * `child` có thể là ID trẻ (ưu tiên trong hotspots) hoặc tên như `AN`. Các request API thiết bị dùng `Authorization: Bearer <DEVICE_API_KEY>`; không nhúng khóa vào ảnh, hotspots hoặc mã nguồn.
-* Hoàn thành việc nhận 100 EXP và 10–20 vàng, chỉ thưởng một lần cho mỗi task kể cả khi gửi lại hoặc bỏ chọn rồi hoàn thành lại. Vàng game được lưu riêng, không thay đổi cơ chế sao tuần của hệ thống quản lý hiện có.
+* Complete lần đầu nhận 100 EXP và 10–20 vàng ngẫu nhiên, lưu phần thưởng cố định cho task. Uncomplete trừ lại đúng EXP/vàng đã thưởng; complete lại cộng đúng số cũ, không random lại. Gửi lặp cùng trạng thái không cộng/trừ thêm. Level/stage tính lại theo EXP khi tăng hoặc giảm. Vàng được phép âm nếu đã tiêu trước khi thu hồi, không được mua đồ khi không đủ vàng. Xóa việc đã hoàn thành cũng thu hồi phần thưởng. Áp dụng nhất quán cho API thiết bị và quản lý; vàng game tách biệt với sao tuần.
+* `POST /api/v1/action/uncomplete-task`: Nhận cùng body như complete-task, đổi trạng thái thành chưa xong và trả màn hình cùng EXP/vàng đã điều chỉnh.
 * POST hoàn thành việc với `return_screen: "tasks"` trong body trả ngay màn hình việc của ngày task; bỏ trường này vẫn trả trang chủ. POST interact trả trang chủ đã cập nhật.
 
 

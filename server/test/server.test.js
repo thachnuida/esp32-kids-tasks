@@ -496,10 +496,23 @@ test('game task completion grants EXP and game gold once, and returns a rendered
   const spriteMetadata = await sharp(sprite).metadata();
   assert.equal(spriteMetadata.width, 100);
   assert.equal(spriteMetadata.height, 100);
+  for (let retry = 0; retry < 2; retry++) {
+    const undone = await f.request('/v1/action/uncomplete-task', {
+      method: 'POST', device: true, auth: false,
+      body: { child: childId, task_id: task.id, return_screen: 'tasks' },
+    });
+    assert.equal(undone.status, 200);
+    assert.equal(undone.body.pet.exp, 0);
+    assert.equal(undone.body.pet.gold, 0);
+    assert.equal(undone.body.pet.level, 1);
+    assert.equal(undone.body.screen_type, 'TASK_SCREEN');
+  }
   const replay = await f.request(`/tasks/${task.id}`, {
     method: 'PATCH', body: { completed: false },
   });
   assert.equal(replay.status, 200);
+  assert.equal(f.store.pet(childId).gold, 0);
+  assert.equal(f.store.pet(childId).exp, 0);
   const secondCompletion = await f.request('/v1/action/complete-task', {
     method: 'POST', device: true, auth: false, body: { taskId: task.id },
   });

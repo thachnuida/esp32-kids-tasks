@@ -177,7 +177,8 @@ lượng, vàng game và streak được lưu riêng, không thay đổi số d�
 | GET | `/api/v1/screen/main` | Tạo JPEG màn hình chính chia đôi cho tối đa hai trẻ và hotspots tương tác |
 | GET | `/api/v1/screen/tasks?child=1&date=YYYY-MM-DD` | Tạo lưới công việc 2×4; `date=prev`/`next` nhận `from=YYYY-MM-DD` |
 | POST | `/api/v1/action/interact` | `{ "child": "AN", "action": "FEED" }`; chấp nhận `FEED`, `PLAY`, `HEAL` |
-| POST | `/api/v1/action/complete-task` | `{ "child": "AN", "task_id": 42 }`; hoàn thành task, thưởng EXP/vàng một lần |
+| POST | `/api/v1/action/complete-task` | `{ "child": "AN", "task_id": 42 }`; hoàn thành task, cộng phần thưởng khi chuyển trạng thái |
+| POST | `/api/v1/action/uncomplete-task` | Cùng body như complete; bỏ hoàn thành và thu hồi EXP/vàng đã thưởng |
 | GET | `/static/renders/<file>.jpg` | Ảnh JPEG được tạo cho screen response |
 
 Screen JSON chứa `screen_type`, `image_url` tuyệt đối, `hotspots` theo tọa độ
@@ -240,8 +241,16 @@ gửi API key tới URL ngoài. Mỗi màn hình tối đa 12 hotspots (lưới 
 nhau**, sau đó tải lại `/emulator`; firmware cũ dùng tên action không tương
 thích hotspots mới.
 
-Hoàn thành task từ thiết bị cộng 100 EXP và ngẫu nhiên 10–20 vàng, chỉ một lần
-cho mỗi task kể cả khi task bị bỏ chọn rồi hoàn thành lại. Level tăng mỗi 100
+Hoàn thành task lần đầu cộng 100 EXP và ngẫu nhiên 10–20 vàng; phần thưởng
+được lưu cố định cho task. Uncomplete thu hồi đúng EXP/vàng đó; complete lại
+cộng lại đúng số cũ, không random lại. Gửi lặp cùng trạng thái không cộng/trừ
+thêm. Xóa task đã hoàn thành cũng thu hồi phần thưởng. Vàng được phép âm
+nếu bé đã tiêu trước khi thu hồi; không mua đồ khi không đủ vàng. Level/stage
+được tính lại khi EXP tăng hoặc giảm. Áp dụng cho API thiết bị và quản lý.
+Database cũ tự migration để cho phép vàng âm và lưu trạng thái thưởng, giữ
+nguyên số dư/lịch sử cũ; không tự thu hồi các task đã uncomplete trước nâng cấp,
+nhưng lần cập nhật trạng thái tiếp theo sẽ đồng bộ khoản thưởng đã ghi.
+Level tăng mỗi 100
 EXP; stage là egg (level 1), baby (2–4), adult (5–9), ultimate (10+). Feed
 tốn 10 vàng/+10 tim, play 10 vàng/+15 tim, heal 15 vàng/+20 tim; tim tối đa
 100 và game từ chối nếu không đủ vàng. Tim giảm 5 mỗi 2 giờ; năng lượng giảm
