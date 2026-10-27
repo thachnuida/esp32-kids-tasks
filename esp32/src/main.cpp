@@ -161,6 +161,7 @@ void process_screen_result() {
   actionPending = false;
   lastScreenAttemptAt = millis();
   if (!result.ok) {
+    BonbaUi::screen_service_recycle(std::move(result.jpeg));
     Serial.printf("[Screen] Request failed: %s\n", result.error.c_str());
     restore_highlight();
     show_notice(result.error);
@@ -173,6 +174,7 @@ void process_screen_result() {
   }
   activeScreen = result.screen;
   activeJpeg.swap(result.jpeg);
+  BonbaUi::screen_service_recycle(std::move(result.jpeg));
   hotspotHighlighted = false;
   log_screen_hotspots();
   lastFetchAt = millis();

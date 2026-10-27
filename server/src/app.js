@@ -204,7 +204,8 @@ export function createApp({ store, parentPassword, deviceApiKey, cookieSecure = 
     const action = text(req.body.action ?? req.body.act, 'Hành động', 16).toUpperCase();
     const pet = store.interact(child.id, action);
     const dashboard = store.snapshot(false);
-    const rendered = await renderMainScreen(dashboard.children, dashboard.date);
+    const rendered = await renderMainScreen(dashboard.children, dashboard.date,
+      { reaction: { childId: child.id, action } });
     screenResponse(req, res, 'MAIN_SCREEN', rendered, {
       child: { id: child.id, name: child.name }, pet, date: dashboard.date,
       screen: {

@@ -2,7 +2,7 @@
 Same style/grid as kid1/gen_leopard.py and reuses its canvas + prop helpers.
 
 Usage: python gen_cortis.py [out_dir] [preview.png]   (out_dir defaults to this folder)
-Writes cortis_lv{NN}_{state}.png for every state, plus cortis_lv{NN}.png (= normal).
+Writes animal_lv{NN}_{state}.png for every state, plus animal_lv{NN}.png (= normal).
 """
 import math, os, sys
 from PIL import Image
@@ -358,10 +358,10 @@ def main():
     for lv in range(1, 21):
         for st in STATES:
             im = render(lv, st)
-            im.save(os.path.join(out_dir, f"cortis_lv{lv:02d}_{st}.png"))
+            im.save(os.path.join(out_dir, f"animal_lv{lv:02d}_{st}.png"))
             grid[lv, st] = im
             if st == "normal":
-                im.save(os.path.join(out_dir, f"cortis_lv{lv:02d}.png"))
+                im.save(os.path.join(out_dir, f"animal_lv{lv:02d}.png"))
     if len(sys.argv) > 2:
         z = 2
         levels = list(range(1, 21))

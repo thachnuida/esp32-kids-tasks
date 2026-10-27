@@ -83,7 +83,9 @@ export class Store {
         last_streak_date TEXT,
         heart_updated_at TEXT NOT NULL,
         energy_updated_at TEXT NOT NULL,
-        energy_day_ticks INTEGER NOT NULL DEFAULT 0
+        energy_day_ticks INTEGER NOT NULL DEFAULT 0,
+        health INTEGER NOT NULL DEFAULT 100 CHECK(health BETWEEN 0 AND 100),
+        health_updated_at TEXT
       );
       CREATE TABLE IF NOT EXISTS game_task_rewards (
         task_id INTEGER PRIMARY KEY REFERENCES tasks(id),
@@ -115,6 +117,14 @@ export class Store {
           DROP TABLE game_profiles;
           ALTER TABLE game_profiles_migrated RENAME TO game_profiles;
         `);
+      }
+      const profileColumns = this.all('PRAGMA table_info(game_profiles)').map(column => column.name);
+      if (!profileColumns.includes('health')) {
+        this.db.exec(`ALTER TABLE game_profiles ADD COLUMN health INTEGER NOT NULL DEFAULT 100
+          CHECK(health BETWEEN 0 AND 100)`);
+      }
+      if (!profileColumns.includes('health_updated_at')) {
+        this.db.exec('ALTER TABLE game_profiles ADD COLUMN health_updated_at TEXT');
       }
       if (!this.all('PRAGMA table_info(game_task_rewards)').some(column => column.name === 'active')) {
         this.db.exec('ALTER TABLE game_task_rewards ADD COLUMN active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0,1))');
@@ -277,8 +287,8 @@ export class Store {
 
   ensureGameProfile(childId) {
     const now = this.timestamp();
-    this.run(`INSERT OR IGNORE INTO game_profiles(child_id,heart_updated_at,energy_updated_at)
-      VALUES(?,?,?)`, childId, now, now);
+    this.run(`INSERT OR IGNORE INTO game_profiles(child_id,heart_updated_at,energy_updated_at,health_updated_at)
+      VALUES(?,?,?,?)`, childId, now, now, now);
   }
 
   rewardGameTask(task) {
@@ -318,82 +328,54 @@ export class Store {
     this.child(childId);
     this.ensureGameProfile(childId);
     return this.transaction(() => {
-      let profile = this.get('SELECT * FROM game_profiles WHERE child_id=?', childId);
-      const now = this.clock();
-      const nowMs = now.getTime();
-      const heartUpdated = new Date(profile.heart_updated_at).getTime();
-      const heartSteps = Math.max(0, Math.floor((nowMs - heartUpdated) / 7200000));
-      const heart = Math.max(0, profile.heart - heartSteps * 5);
-      if (heartSteps) {
-        this.run('UPDATE game_profiles SET heart=?,heart_updated_at=? WHERE child_id=?',
-          heart, new Date(heartUpdated + heartSteps * 7200000).toISOString(), childId);
-      }
-
-      let energy = profile.energy;
-      let tick = new Date(profile.energy_updated_at);
+      const profile = this.get('SELECT * FROM game_profiles WHERE child_id=?', childId);
+      const nowMs = this.clock().getTime();
+      let { heart, energy, health } = profile;
+      let heartAt = Date.parse(profile.heart_updated_at);
+      let energyAt = Date.parse(profile.energy_updated_at);
+      // Profiles created before the health stat existed start counting from now.
+      let healthAt = profile.health_updated_at ? Date.parse(profile.health_updated_at) : nowMs;
       let daytimeTicks = profile.energy_day_ticks;
-      for (let count = 0; count < 17520 && nowMs - tick.getTime() >= 1800000; count++) {
-        const previousTick = tick;
-        tick = new Date(tick.getTime() + 1800000);
-        const localMinutes = at => {
-          const parts = vietnamClockFormatter.formatToParts(at);
-          const hour = Number(parts.find(part => part.type === 'hour').value);
-          const minute = Number(parts.find(part => part.type === 'minute').value);
-          return hour * 60 + minute;
-        };
-        const minutes = localMinutes(tick);
-        const crossedWakeTime = localDate(previousTick) === localDate(tick)
-          && localMinutes(previousTick) < 390 && minutes >= 390;
-        if (crossedWakeTime) {
-          const previousDate = localDate(new Date(tick.getTime() - 86400000));
-          const bedtime = this.all(`SELECT title FROM tasks WHERE child_id=? AND date=?
-            AND completed=1 AND deleted=0`, childId, previousDate)
-            .some(task => isBedtimeTask(task.title));
-          if (bedtime) {
-            energy = 100;
-            continue;
-          }
-        } else if (minutes >= 390 && minutes < 1290) {
-          daytimeTicks++;
-          if (daytimeTicks % 2 === 0) energy = Math.max(0, energy - 5);
-        } else if (minutes >= 1290 || minutes < 390) {
-          const date = localDate(tick);
-          const bedtimeDate = minutes < 390
-            ? localDate(new Date(tick.getTime() - 86400000)) : date;
-          const bedtime = this.all(`SELECT title FROM tasks WHERE child_id=? AND date=?
-            AND completed=1 AND deleted=0`, childId, bedtimeDate)
-            .some(task => isBedtimeTask(task.title));
-          if (!bedtime) energy = Math.max(0, energy - 15);
+      // Replay ticks in time order so each health check sees heart/energy as they were then.
+      for (let count = 0; count < 40000; count++) {
+        const next = Math.min(heartAt + TWO_HOURS, energyAt + HALF_HOUR, healthAt + TWO_HOURS);
+        if (next > nowMs) break;
+        if (energyAt + HALF_HOUR === next) {
+          // Hunger: -5% per daytime hour (06:30-21:30 Vietnam); the pet sleeps at night.
+          energyAt = next;
+          const minutes = vietnamMinutes(new Date(next));
+          if (minutes >= 390 && minutes < 1290 && ++daytimeTicks % 2 === 0) energy = Math.max(0, energy - 5);
+        }
+        if (heartAt + TWO_HOURS === next) {
+          heartAt = next;
+          heart = Math.max(0, heart - 5);
+        }
+        if (healthAt + TWO_HOURS === next) {
+          healthAt = next;
+          health = nextHealth(health, heart, energy);
         }
       }
-      if (tick.getTime() !== new Date(profile.energy_updated_at).getTime()
-        || energy !== profile.energy || daytimeTicks !== profile.energy_day_ticks) {
-        this.run(`UPDATE game_profiles SET heart=?,energy=?,energy_updated_at=?,energy_day_ticks=?
-          WHERE child_id=?`, heart, energy, tick.toISOString(), daytimeTicks, childId);
-      }
-      profile = this.get('SELECT * FROM game_profiles WHERE child_id=?', childId);
+      this.run(`UPDATE game_profiles SET heart=?,heart_updated_at=?,energy=?,energy_updated_at=?,
+        energy_day_ticks=?,health=?,health_updated_at=? WHERE child_id=?`,
+      heart, new Date(heartAt).toISOString(), energy, new Date(energyAt).toISOString(),
+      daytimeTicks, health, new Date(healthAt).toISOString(), childId);
       return {
         exp: profile.exp, level: profile.level, stage: petStage(profile.level),
-        heart: profile.heart, energy: profile.energy, gold: profile.gold,
-        streak: profile.streak,
+        heart, energy, health, gold: profile.gold, streak: profile.streak,
       };
     });
   }
 
   interact(childId, action) {
-    const pet = this.pet(childId);
-    const effects = {
-      FEED: { cost: 10, heart: 10 },
-      PLAY: { cost: 10, heart: 15 },
-      HEAL: { cost: 15, heart: 20 },
-    };
-    const effect = effects[action];
+    const effect = INTERACTIONS[action];
     if (!effect) throw new HttpError(400, 'Hành động tương tác không hợp lệ.');
+    this.pet(childId);
     this.transaction(() => {
       const currentGold = this.get('SELECT gold FROM game_profiles WHERE child_id=?', childId).gold;
       if (currentGold < effect.cost) throw new HttpError(409, 'Bé chưa đủ vàng để thực hiện hành động này.');
-      this.run(`UPDATE game_profiles SET gold=gold-?,heart=MIN(100,heart+?)
-        WHERE child_id=?`, effect.cost, effect.heart, childId);
+      this.run(`UPDATE game_profiles SET gold=gold-?,heart=MIN(100,MAX(0,heart+?)),
+        energy=MIN(100,MAX(0,energy+?)),health=MIN(100,MAX(0,health+?)) WHERE child_id=?`,
+      effect.cost, effect.heart, effect.energy, effect.health, childId);
     });
     return this.pet(childId);
   }
@@ -461,7 +443,27 @@ function petStage(level) {
   return 'ultimate';
 }
 
-function isBedtimeTask(title) {
-  return title.normalize('NFD').replace(/[đĐ]/g, 'd')
-    .replace(/[\u0300-\u036f]/g, '').toLowerCase().includes('di ngu');
+const HALF_HOUR = 30 * 60 * 1000;
+const TWO_HOURS = 2 * 60 * 60 * 1000;
+
+// Button effects (requirement.md): energy is hunger/fullness, so PLAY makes the pet a bit hungry.
+const INTERACTIONS = {
+  FEED: { cost: 10, energy: 30, heart: 5, health: 0 },
+  PLAY: { cost: 10, energy: -5, heart: 15, health: 0 },
+  HEAL: { cost: 15, energy: 0, heart: 0, health: 30 },
+};
+
+function vietnamMinutes(at) {
+  const parts = vietnamClockFormatter.formatToParts(at);
+  return Number(parts.find(part => part.type === 'hour').value) % 24 * 60
+    + Number(parts.find(part => part.type === 'minute').value);
+}
+
+// Every 2 hours: starving -10%, very unhappy -5% (stacking); well fed and happy recovers +2%.
+function nextHealth(health, heart, energy) {
+  let change = 0;
+  if (energy < 15) change -= 10;
+  if (heart < 15) change -= 5;
+  if (!change && energy >= 50 && heart >= 50) change = 2;
+  return Math.min(100, Math.max(0, health + change));
 }

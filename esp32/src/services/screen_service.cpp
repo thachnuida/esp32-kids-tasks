@@ -24,6 +24,8 @@ struct ScreenJob {
   String body;
 };
 
+std::vector<uint8_t> spareJpeg;
+
 QueueHandle_t requests = nullptr;
 QueueHandle_t responses = nullptr;
 
@@ -133,6 +135,7 @@ void screen_worker(void *) {
       delete job;
       continue;
     }
+    result->jpeg = std::move(spareJpeg);
     String error;
     Serial.printf("[API] %s %s\n", job->method.c_str(), job->path.c_str());
     result->ok = request_screen(job->method, job->path, job->body,
@@ -259,10 +262,12 @@ bool screen_service_download_image(const String &imageUrl,
   }
   // Stream straight into one buffer; String + vector copies exhaust the heap.
   jpeg.clear();
-  jpeg.shrink_to_fit();
   try {
     jpeg.resize(length);
   } catch (const std::bad_alloc &) {
+    Serial.printf("[Screen] alloc %d failed heap=%u largest=%u\n", length,
+                  ESP.getFreeHeap(),
+                  heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
     http.end();
     error = "Không đủ bộ nhớ cho ảnh";
     return false;
@@ -310,6 +315,10 @@ bool screen_service_start_request(const ScreenHotspot &hotspot, String &error) {
   job->path = hotspot.api;
   job->body = hotspot.body;
   return enqueue_screen_job(job, error);
+}
+
+void screen_service_recycle(std::vector<uint8_t> &&jpeg) {
+  spareJpeg = std::move(jpeg);
 }
 
 bool screen_service_poll(ScreenResult &result) {

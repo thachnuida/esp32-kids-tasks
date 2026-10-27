@@ -41,5 +41,6 @@ bool screen_service_download_image(const String &imageUrl,
 bool screen_service_start_fetch(const String &path, String &error);
 bool screen_service_start_request(const ScreenHotspot &hotspot, String &error);
 bool screen_service_poll(ScreenResult &result);
+void screen_service_recycle(std::vector<uint8_t> &&jpeg);
 
 }  // namespace BonbaUi

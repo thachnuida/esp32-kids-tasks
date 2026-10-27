@@ -84,33 +84,53 @@ async function createPixelSprite(stage, state, path) {
   await rename(temporary, path);
 }
 
-function ensureDefaultAssets() {
-  if (!defaultAssetsJob) {
-    defaultAssetsJob = Promise.all(['egg', 'baby', 'adult', 'ultimate'].flatMap(stage =>
-      ['happy', 'sad', 'sleep'].map(state => get_pet_sprite(stage, state))))
-      .catch(error => {
-        defaultAssetsJob = undefined;
-        throw error;
-      });
-  }
-  return defaultAssetsJob;
+// Pet state priority from requirement.md: first matching row wins.
+const PET_STATE_RULES = [
+  ['sick', (pet, night) => pet.health < 30],
+  ['sleep', (pet, night) => night],
+  ['starving', pet => pet.energy < 15],
+  ['hungry', pet => pet.energy < 35],
+  ['sad', pet => pet.heart < 30],
+  ['bored', pet => pet.heart < 55],
+  ['ecstatic', pet => Math.min(pet.heart, pet.energy, pet.health) >= 85],
+  ['happy', pet => Math.min(pet.heart, pet.energy, pet.health) >= 60],
+];
+export const REACTION_STATES = { FEED: 'eating', PLAY: 'playing', HEAL: 'healing' };
+export const ANIMAL_MAX_LEVEL = 20;
+
+function isNightInVietnam(now) {
+  const local = new Date(now.getTime() + 7 * 60 * 60 * 1000);
+  const minutes = local.getUTCHours() * 60 + local.getUTCMinutes();
+  return minutes >= 21 * 60 + 30 || minutes < 6 * 60 + 30;
 }
 
-function spriteMarkup(pet, x, y) {
-  const colors = {
-    egg: ['#ffda82', '#f4a941'],
-    baby: ['#9de2d1', '#43aa91'],
-    adult: ['#a8c7ff', '#6485db'],
-    ultimate: ['#d4adff', '#9d68d1'],
+export function petState(pet, now = new Date()) {
+  const stats = {
+    heart: pet.heart ?? 100, energy: pet.energy ?? 100, health: pet.health ?? 100,
   };
-  const [fill, shade] = colors[pet.stage] ?? colors.egg;
-  const face = pet.state === 'sleep'
-    ? '<path d="M-15 2q5-6 10 0m8 0q5-6 10 0" fill="none" stroke="#413951" stroke-width="3"/><path d="M-4 14q4 3 8 0" fill="none" stroke="#413951" stroke-width="2"/>'
-    : '<circle cx="-10" cy="0" r="2.5" fill="#413951"/><circle cx="10" cy="0" r="2.5" fill="#413951"/><path d="M-5 10q5 6 10 0" fill="none" stroke="#413951" stroke-width="2"/>';
-  return `<g transform="translate(${x} ${y})"><ellipse cx="0" cy="40" rx="38" ry="7" fill="#293d4d" opacity=".12"/>
-    <path d="M-27 21Q-42 6-29-12l13 6 9-14h17l10 14 13-6Q45 7 28 22q-9 13-28 13t-27-14Z" fill="${fill}" stroke="${shade}" stroke-width="4"/>
-    <path d="M-18-13q-4-10-6-12m43 12q4-10 6-12" fill="none" stroke="${shade}" stroke-width="5" stroke-linecap="round"/>
-    ${face}<circle cx="-19" cy="8" r="4" fill="#ff9e9e" opacity=".7"/><circle cx="19" cy="8" r="4" fill="#ff9e9e" opacity=".7"/></g>`;
+  const night = isNightInVietnam(now);
+  return PET_STATE_RULES.find(([, matches]) => matches(stats, night))?.[0] ?? 'normal';
+}
+
+/**
+ * Sprite for the child shown in screen slot `slot` (0 = left, 1 = right):
+ * static/assets/pets/kid<slot>/animal_lv<NN>_<state>.png. Levels above 20 reuse level 20.
+ * Returns undefined when that animal set is missing.
+ */
+export function get_animal_sprite(slot, level, state) {
+  const safeLevel = Math.min(ANIMAL_MAX_LEVEL, Math.max(1, Math.trunc(Number(level)) || 1));
+  const folder = join(serverDirectory, 'static', 'assets', 'pets', `kid${slot}`);
+  const name = `animal_lv${String(safeLevel).padStart(2, '0')}`;
+  return [`${name}_${state}.png`, `${name}_normal.png`, `${name}.png`]
+    .map(file => join(folder, file)).find(path => existsSync(path));
+}
+
+async function petSpritePath(slot, pet, state) {
+  const animal = get_animal_sprite(slot, pet.level, state);
+  if (animal) return animal;
+  const legacyState = ['sleep', 'sick', 'starving'].includes(state) ? 'sleep'
+    : ['sad', 'bored', 'hungry'].includes(state) ? 'sad' : 'happy';
+  return get_pet_sprite(pet.stage, legacyState);
 }
 
 function meter(x, y, label, value, color, width = 86) {
@@ -168,7 +188,13 @@ function writeText(position = 'right' | 'left' | 'center', box, text, options = 
   }
 }
 
-export async function renderMainScreen(children, selectedDate) {
+/**
+ * @param {object} [options]
+ * @param {{childId: number, action: string}} [options.reaction] Interaction that just succeeded;
+ *   that child's pet shows the matching reaction sprite (eating/playing/healing) for this render only.
+ * @param {Date} [options.now] Clock used for the night (sleep) check.
+ */
+export async function renderMainScreen(children, selectedDate, { reaction, now = new Date() } = {}) {
   // Convert Date to format "Thứ 2, <day>/<month>/<year>"
   const daysOfWeek = ['Chủ nhật', 'Thứ 2', 'Thứ 3', 'Thứ 4', 'Thứ 5', 'Thứ 6', 'Thứ 7'];
   selectedDate = new Date(selectedDate);
@@ -176,13 +202,11 @@ export async function renderMainScreen(children, selectedDate) {
   const formattedDate = `${dayOfWeek}, ${selectedDate.getDate()}/${selectedDate.getMonth() + 1}/${selectedDate.getFullYear()}`;
   const background = await sharp(join(serverDirectory, 'static', 'assets', 'screens', 'main.jpg'))
     .resize(width, height, { fit: 'fill' }).jpeg().toBuffer();
-  await ensureDefaultAssets();
   const visible = children.slice(0, 2);
-  const spritePaths = await Promise.all(visible.map(child => {
-    const state = child.pet.energy < 15 ? 'sleep'
-      : child.pet.heart < 30 ? 'sad' : 'happy';
-    return get_pet_sprite(child.pet.stage, state);
-  }));
+  const states = visible.map(child => (reaction && reaction.childId === child.id
+    && REACTION_STATES[reaction.action]) || petState(child.pet, now));
+  const spritePaths = await Promise.all(visible.map((child, index) =>
+    petSpritePath(index, child.pet, states[index])));
   const kidContentBoxes = [
     // Kid 1
     {
@@ -210,9 +234,6 @@ export async function renderMainScreen(children, selectedDate) {
   const content = visible.map((child, index) => {
     const left = index * 240;
     const pet = child.pet;
-    const state = pet.energy < 15 ? 'sleep' : pet.heart < 30 ? 'sad' : 'happy';
-      //     ${meter(left + 16, 233, 'Tim', pet.heart, '#ed7186', 86)}
-      // ${meter(left + 115, 233, 'NL', pet.energy, '#54b990', 46)}
     return `
       ${centerText(kidContentBoxes[index].star, escapeXml(child.balance), { fontSize: 14, color: '#fff', fontWeight: 'bold' })}
       ${centerText(kidContentBoxes[index].name, escapeXml(child.name), { fontSize: 14, color: '#fff', fontWeight: 'bold' })}
@@ -220,12 +241,10 @@ export async function renderMainScreen(children, selectedDate) {
       
       ${writeText(index == 0 ? 'left' : 'right', kidContentBoxes[index].level, 'Cấp độ: ' + pet.level + ' | Exp: ' + pet.exp, { fontSize: 14, color: '#facc00', fontWeight: 'bold' })}
 
-      
-      ${spriteMarkup({ ...pet, state }, left + 120, 157)}
 
       ${meter(kidContentBoxes[index].heart.x, kidContentBoxes[index].heart.y, 'Tim', pet.heart, '#ed7186', kidContentBoxes[index].heart.width)}
       ${meter(kidContentBoxes[index].energy.x, kidContentBoxes[index].energy.y, 'NL', pet.energy, '#54b990', kidContentBoxes[index].energy.width)}
-      ${meter(kidContentBoxes[index].health.x, kidContentBoxes[index].health.y, 'HP', pet.health, '#4caf50', kidContentBoxes[index].health.width)}
+      ${meter(kidContentBoxes[index].health.x, kidContentBoxes[index].health.y, 'HP', pet.health ?? 100, '#4caf50', kidContentBoxes[index].health.width)}
 
 
       
@@ -256,8 +275,9 @@ export async function renderMainScreen(children, selectedDate) {
     ${centerText({ x: 146, y: 16, width: 186, height: 19 }, formattedDate, { fontSize: 15, color: '#FFFFFF', fontWeight: 'bold' })}
     ${content || '<text x="240" y="165" text-anchor="middle">Chưa có hồ sơ trẻ</text>'}
   </svg>`;
+  // 80x80 pixel art scaled x1.5 (one 2px art pixel -> 3px), centred in each half between level text and meters.
   const sprites = spritePaths.map((input, index) => ({
-    input, left: index * 240 + 78, top: 105, width: 84, height: 84,
+    input, left: index * 240 + 60, top: 70, width: 120, height: 120,
   }));
   const image = await writeJpeg(svg, sprites);
   return { image, hotspots, screen_url: '/api/v1/screen/main' };
@@ -332,9 +352,11 @@ async function writeJpeg(svg, sprites = []) {
   let pipeline = sharp(Buffer.from(svg)).resize(width, height);
   if (sprites.length) {
     const composites = await Promise.all(sprites.map(async sprite => ({
-      input: await readFile(sprite.input),
+      input: sprite.width && sprite.height
+        ? await sharp(await readFile(sprite.input))
+          .resize(sprite.width, sprite.height, { kernel: 'nearest' }).png().toBuffer()
+        : await readFile(sprite.input),
       left: sprite.left, top: sprite.top,
-      width: sprite.width, height: sprite.height,
     })));
     pipeline = pipeline.composite(composites);
   }

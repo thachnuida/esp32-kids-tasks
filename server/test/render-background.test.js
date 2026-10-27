@@ -30,3 +30,29 @@ test('main screen uses local background while retaining dynamic content and API 
   assert.notEqual(updated.image, rendered.image);
   assert.deepEqual(updated.hotspots, rendered.hotspots);
 });
+
+test('pet state follows requirement priority and Vietnam night time', async () => {
+  const { petState } = await import('../src/render.js');
+  const day = new Date('2026-10-27T03:00:00Z');   // 10:00 Vietnam
+  const night = new Date('2026-10-27T15:00:00Z'); // 22:00 Vietnam
+  const pet = (stats = {}) => ({ heart: 70, energy: 70, health: 70, ...stats });
+  assert.equal(petState(pet({ health: 29 }), night), 'sick');
+  assert.equal(petState(pet({ energy: 5 }), night), 'sleep');
+  assert.equal(petState(pet({ energy: 14 }), day), 'starving');
+  assert.equal(petState(pet({ energy: 34 }), day), 'hungry');
+  assert.equal(petState(pet({ heart: 29 }), day), 'sad');
+  assert.equal(petState(pet({ heart: 54 }), day), 'bored');
+  assert.equal(petState(pet({ heart: 90, energy: 90, health: 90 }), day), 'ecstatic');
+  assert.equal(petState(pet(), day), 'happy');
+  assert.equal(petState(pet({ heart: 57 }), day), 'normal');
+  assert.equal(petState({ heart: 90, energy: 90 }, day), 'ecstatic', 'missing health counts as 100%');
+});
+
+test('each screen slot uses its own animal set, clamped to level 20', async () => {
+  const { get_animal_sprite } = await import('../src/render.js');
+  const posix = path => path.replaceAll('\\', '/');
+  assert.match(posix(get_animal_sprite(0, 3, 'hungry')), /kid0\/animal_lv03_hungry\.png$/);
+  assert.match(posix(get_animal_sprite(1, 3, 'hungry')), /kid1\/animal_lv03_hungry\.png$/);
+  assert.match(get_animal_sprite(1, 37, 'sleep'), /animal_lv20_sleep\.png$/);
+  assert.equal(get_animal_sprite(5, 1, 'normal'), undefined);
+});

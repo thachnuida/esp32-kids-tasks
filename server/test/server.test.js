@@ -528,14 +528,15 @@ test('game interactions validate actions, charge game gold and render task hotsp
   await f.request('/v1/action/complete-task', {
     method: 'POST', device: true, auth: false, body: { task_id: task.id },
   });
-  f.store.run('UPDATE game_profiles SET heart=50 WHERE child_id=?', childId);
+  f.store.run('UPDATE game_profiles SET heart=50,energy=40 WHERE child_id=?', childId);
 
   const fed = await f.request('/v1/action/interact', {
     method: 'POST', device: true, auth: false,
     body: { child: 'AN', action: 'FEED' },
   });
   assert.equal(fed.status, 200);
-  assert.equal(fed.body.pet.heart, 60);
+  assert.equal(fed.body.pet.heart, 55);
+  assert.equal(fed.body.pet.energy, 70);
   assert.ok(fed.body.pet.gold >= 0);
   const invalid = await f.request('/v1/action/interact', {
     method: 'POST', device: true, auth: false, body: { child: childId, action: 'DANCE' },
@@ -579,17 +580,50 @@ test('pet stats decay over elapsed time and 1000 EXP evolves to ultimate', async
   assert.equal(f.store.pet(childId).stage, 'ultimate');
 });
 
-test('completed bedtime task restores energy at 06:30 Vietnam time', async t => {
+test('energy is hunger: drops 5%/hour by day only and bedtime no longer refills it', async t => {
   const f = await fixture(t);
   const childId = await f.child();
   const bedtime = await f.task(childId, 0);
   f.store.editTask(bedtime.id, { title: 'Đi ngủ đúng giờ', completed: 1 });
-  f.store.run('UPDATE game_profiles SET energy=0,energy_updated_at=? WHERE child_id=?',
+  f.setNow('2026-10-26T03:00:00Z'); // 10:00 Vietnam
+  f.store.pet(childId);
+  f.store.run('UPDATE game_profiles SET energy=60,energy_updated_at=?,energy_day_ticks=0 WHERE child_id=?',
     f.store.timestamp(), childId);
+  f.setNow('2026-10-26T07:00:00Z'); // 14:00, four daytime hours later
+  assert.equal(f.store.pet(childId).energy, 40);
 
-  f.setNow('2026-10-26T00:00:00Z');
-  const pet = f.store.pet(childId);
-  assert.equal(pet.energy, 100);
+  f.store.run('UPDATE game_profiles SET energy=50,energy_updated_at=?,energy_day_ticks=0 WHERE child_id=?',
+    '2026-10-26T15:00:00.000Z', childId); // 22:00
+  f.setNow('2026-10-26T23:00:00Z'); // 06:00 next day: whole night asleep
+  assert.equal(f.store.pet(childId).energy, 50);
+});
+
+test('health drops while starving or very sad, recovers when cared for, and buttons hit their own stat', async t => {
+  const f = await fixture(t);
+  const childId = await f.child();
+  f.setNow('2026-10-26T03:00:00Z');
+  f.store.pet(childId);
+  const reset = (stats, at = f.store.timestamp()) => f.store.run(`UPDATE game_profiles SET heart=?,energy=?,health=?,
+    heart_updated_at=?,energy_updated_at=?,health_updated_at=?,energy_day_ticks=0,gold=100 WHERE child_id=?`,
+  stats.heart, stats.energy, stats.health, at, at, at, childId);
+
+  reset({ heart: 10, energy: 5, health: 80 });
+  f.setNow('2026-10-26T05:00:00Z'); // one 2-hour health tick
+  assert.equal(f.store.pet(childId).health, 65);
+
+  reset({ heart: 90, energy: 90, health: 50 });
+  f.setNow('2026-10-26T07:00:00Z');
+  assert.equal(f.store.pet(childId).health, 52);
+
+  reset({ heart: 40, energy: 40, health: 40 });
+  assert.deepEqual((({ heart, energy, health, gold }) => ({ heart, energy, health, gold }))(
+    f.store.interact(childId, 'HEAL')), { heart: 40, energy: 40, health: 70, gold: 85 });
+  const played = f.store.interact(childId, 'PLAY');
+  assert.equal(played.heart, 55);
+  assert.equal(played.energy, 35);
+  const fed = f.store.interact(childId, 'FEED');
+  assert.equal(fed.energy, 65);
+  assert.equal(fed.heart, 60);
 });
 
 test('emulator is served without exposing device credentials and uses same-origin static assets', async t => {

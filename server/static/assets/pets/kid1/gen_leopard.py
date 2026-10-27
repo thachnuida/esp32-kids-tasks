@@ -2,7 +2,7 @@
 Drawn on a 40x40 logical grid, upscaled x2 -> 80x80 RGBA (transparent bg).
 
 Usage: python gen_leopard.py [out_dir] [preview.png]   (out_dir defaults to this folder)
-Writes leopard_lv{NN}_{state}.png for every state, plus leopard_lv{NN}.png (= normal).
+Writes animal_lv{NN}_{state}.png for every state, plus animal_lv{NN}.png (= normal).
 """
 import math, os, sys
 from PIL import Image
@@ -618,10 +618,10 @@ def main():
     for lv in range(1, 21):
         for st in STATES:
             im = render(lv, st)
-            im.save(os.path.join(out_dir, f"leopard_lv{lv:02d}_{st}.png"))
+            im.save(os.path.join(out_dir, f"animal_lv{lv:02d}_{st}.png"))
             grid[lv, st] = im
             if st == "normal":
-                im.save(os.path.join(out_dir, f"leopard_lv{lv:02d}.png"))
+                im.save(os.path.join(out_dir, f"animal_lv{lv:02d}.png"))
     if len(sys.argv) > 2:   # preview: rows = sample levels, cols = states
         z, lvs = 2, [1, 5, 9, 12, 16, 20]
         sheet = Image.new("RGBA", (len(STATES) * 80 * z, len(lvs) * 80 * z), (250, 250, 250, 255))
