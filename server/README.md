@@ -298,7 +298,9 @@ Với XPT2046 rotation 1, raw X được quy đổi thành X màn hình (đảo 
 raw Y thành Y màn hình. Gốc tọa độ ở trái trên `(0,0)`, góc phải dưới
 `(479,319)`; dùng log bốn góc để kiểm tra hướng trước khi chỉnh calibration.
 Log `[Screen] Ready: touch enabled` báo màn hình nền đã cập nhật xong và nhận
-thao tác trở lại. Tự làm mới mỗi 60 giây; khi lỗi, chờ ít nhất 10 giây sau
+thao tác trở lại. Tự làm mới mỗi 5 phút; nếu `image_url` không đổi thì chỉ cập
+nhật hotspots, không tải lại ảnh và không vẽ lại (log `[Screen] Refresh: image
+unchanged`). Khi lỗi, chờ ít nhất 10 giây sau
 khi request kết thúc trước khi tự thử lại, không gửi request liên tục.
 
 Firmware hiện được build bằng `platformio run -d esp32`; test backend bằng

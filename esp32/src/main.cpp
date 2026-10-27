@@ -18,7 +18,9 @@ constexpr int kConfigPin = 32;
 constexpr int kBuzzerPin = 26;
 constexpr int kBacklightPin = 27;
 constexpr uint32_t kOfflineRetryMs = 10000;
-constexpr uint32_t kScreenRefreshMs = 60000;
+// Screen content changes slowly (speech line every 10 min, stats every 30+ min);
+// taps always return a fresh screen, so a long refresh keeps touch responsive.
+constexpr uint32_t kScreenRefreshMs = 5UL * 60UL * 1000UL;
 constexpr size_t kJpegBufferBytes = 49152;
 
 TFT_eSPI display;
@@ -33,6 +35,9 @@ bool touchWasPressed;
 bool actionPending;
 bool hotspotHighlighted;
 bool offlineNoticeShown;
+// Something other than activeJpeg is on screen (message/notice), so the next
+// refresh must redraw even if the server image is unchanged.
+bool screenDirty = true;
 
 bool draw_jpeg(int16_t x, int16_t y, uint16_t width, uint16_t height,
                uint16_t *bitmap) {
@@ -45,6 +50,7 @@ void show_message(const String &message, uint16_t color = TFT_WHITE) {
   Serial.printf("[Display] show_message '%s' t=%lu\n", message.c_str(),
                 static_cast<unsigned long>(millis()));
   hotspotHighlighted = false;
+  screenDirty = true;
   display.fillScreen(TFT_NAVY);
   display.setTextColor(color, TFT_NAVY);
   display.setTextDatum(MC_DATUM);
@@ -56,6 +62,7 @@ void show_message(const String &message, uint16_t color = TFT_WHITE) {
 void show_notice(const String &message, uint16_t color = TFT_YELLOW) {
   Serial.printf("[Display] show_notice '%s' t=%lu\n", message.c_str(),
                 static_cast<unsigned long>(millis()));
+  screenDirty = true;
   display.fillRect(0, kScreenHeight - 38, kScreenWidth, 38, TFT_MAROON);
   display.setTextColor(color, TFT_MAROON);
   display.setTextDatum(MC_DATUM);
@@ -96,6 +103,7 @@ bool fetch_and_draw(const String &path) {
   }
   activeScreen = nextScreen;
   hotspotHighlighted = false;
+  screenDirty = false;
   log_screen_hotspots();
   lastFetchAt = millis();
   return true;
@@ -141,7 +149,9 @@ void restore_highlight(bool force = false) {
   if (result != JDR_OK) {
     Serial.printf("[Screen] Restore failed: JPEG error=%d\n", result);
     show_message("Không giải mã được ảnh màn hình", TFT_RED);
+    return;
   }
+  screenDirty = false;
 }
 
 void handle_hotspot(const BonbaUi::ScreenHotspot &hotspot) {
@@ -167,6 +177,14 @@ void process_screen_result() {
     show_notice(result.error);
     return;
   }
+  if (result.imageUnchanged) {
+    // Same picture as on screen: keep activeJpeg, only take the new hotspots/URL.
+    activeScreen = result.screen;
+    BonbaUi::screen_service_recycle(std::move(result.jpeg));
+    lastFetchAt = millis();
+    Serial.println("[Screen] Refresh: image unchanged, skipped download/redraw");
+    return;
+  }
   const JRESULT decoded = TJpgDec.drawJpg(0, 0, result.jpeg.data(), result.jpeg.size());
   if (decoded != JDR_OK) {
     show_message("Không giải mã được ảnh màn hình", TFT_RED);
@@ -176,6 +194,7 @@ void process_screen_result() {
   activeJpeg.swap(result.jpeg);
   BonbaUi::screen_service_recycle(std::move(result.jpeg));
   hotspotHighlighted = false;
+  screenDirty = false;
   log_screen_hotspots();
   lastFetchAt = millis();
   Serial.println("[Screen] Ready: touch enabled");
@@ -265,7 +284,9 @@ void loop() {
     String error;
     const String path = activeScreen.screenUrl.isEmpty()
         ? String("/api/v1/screen/main") : activeScreen.screenUrl;
-    actionPending = BonbaUi::screen_service_start_fetch(path, error);
+    const String currentImage = activeJpeg.empty() || screenDirty
+        ? String() : activeScreen.imageUrl;
+    actionPending = BonbaUi::screen_service_start_fetch(path, error, currentImage);
     lastScreenAttemptAt = now;
     Serial.printf("[Screen] Refresh queued=%d\n", actionPending);
     if (!actionPending && !error.isEmpty()) show_notice(error);

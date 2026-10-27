@@ -68,7 +68,7 @@ Hệ thống hoạt động theo mô hình **Server-Driven UI (Thin Client)**. B
 | `PLAY` | `playing` | Vờn quả bóng len |
 | `HEAL` | `healing` | Dán băng cá nhân, chữ thập xanh lấp lánh |
 
-* Lần làm mới kế tiếp bằng `screen_url` (tự động sau 60 giây hoặc khi chuyển màn hình) quay về trạng thái tính theo chỉ số; backend không lưu trạng thái phản ứng. Interact bị từ chối (không đủ Vàng) không hiển thị phản ứng.
+* Lần làm mới kế tiếp bằng `screen_url` (tự động sau 5 phút hoặc khi chuyển màn hình) quay về trạng thái tính theo chỉ số; backend không lưu trạng thái phản ứng. Interact bị từ chối (không đủ Vàng) không hiển thị phản ứng.
 
 
 * **API Xử lý Tương tác Game:**
@@ -198,7 +198,7 @@ static/assets/pets/{pet_type}/{stage}_{state}.png
 3. **Gửi Request ngầm:** Đưa request vào tác vụ FreeRTOS nền. Gọi `server_url + hotspot.api` bằng `hotspot.method` và gửi nguyên `hotspot.body` nếu là POST. Không có switch/if theo FEED, OPEN_TASKS, PREV_DAY, NEXT_DAY hoặc ID nút để chọn API.
 4. **Cập nhật màn hình:** Nhận gói JSON + JPEG mới từ Server trả về và vẽ lại khung hình hoàn chỉnh, xóa highlight. Giữ JPEG hiện tại trong RAM để khôi phục khi không gửi được request hoặc request lỗi, rồi hiện thông báo lỗi.
 
-* **Điều phối:** Trong khi request đang xử lý, không nhận thêm thao tác; log rõ lý do bỏ qua. Tự làm mới mỗi 60 giây; khi lỗi, chờ ít nhất 10 giây sau khi request kết thúc trước khi tự thử lại. Lấy mốc thời gian sau khi xử lý/vẽ kết quả để tránh phép trừ unsigned với timestamp cũ gây vòng lặp tải liên tục.
+* **Điều phối:** Trong khi request đang xử lý, không nhận thêm thao tác; log rõ lý do bỏ qua. Tự làm mới mỗi 5 phút; nếu `image_url` trả về trùng ảnh đang hiển thị (tên ảnh theo hash nội dung) thì chỉ cập nhật hotspots/`screen_url`, không tải lại JPEG và không vẽ lại, trừ khi màn hình đang có thông báo/lỗi đè lên. Khi lỗi, chờ ít nhất 10 giây sau khi request kết thúc trước khi tự thử lại. Lấy mốc thời gian sau khi xử lý/vẽ kết quả để tránh phép trừ unsigned với timestamp cũ gây vòng lặp tải liên tục.
 * **Tọa độ cảm ứng:** Gốc trái trên `(0,0)`, phải dưới `(479,319)`. Với XPT2046 rotation 1 hiện tại, raw X quy đổi thành X màn hình đảo chiều; raw Y thành Y màn hình, không hoán đổi hai trục.
 * **Chẩn đoán Serial:** Log khởi tạo touch, DOWN (raw X/Y, áp lực, mapped X/Y, pending), HIT/MISS, UP, method/API của hotspot, lỗi request và danh sách vùng sau mỗi lần tải màn hình. Không log liên tục khi giữ tay.
 

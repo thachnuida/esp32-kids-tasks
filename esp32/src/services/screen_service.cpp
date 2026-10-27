@@ -22,6 +22,7 @@ struct ScreenJob {
   String method = "GET";
   String path;
   String body;
+  String skipImageUrl;
 };
 
 std::vector<uint8_t> spareJpeg;
@@ -139,9 +140,15 @@ void screen_worker(void *) {
     String error;
     Serial.printf("[API] %s %s\n", job->method.c_str(), job->path.c_str());
     result->ok = request_screen(job->method, job->path, job->body,
-                                result->screen, error)
-        && screen_service_download_image(result->screen.imageUrl,
-                                         result->jpeg, error);
+                                result->screen, error);
+    if (result->ok && !job->skipImageUrl.isEmpty()
+        && result->screen.imageUrl == job->skipImageUrl) {
+      // Server names images by content hash, so the same URL means the same picture.
+      result->imageUnchanged = true;
+    } else if (result->ok) {
+      result->ok = screen_service_download_image(result->screen.imageUrl,
+                                                 result->jpeg, error);
+    }
     if (!result->ok) result->error = error;
     delete job;
     if (xQueueSend(responses, &result, portMAX_DELAY) != pdTRUE) delete result;
@@ -295,13 +302,15 @@ bool screen_service_download_image(const String &imageUrl,
   return true;
 }
 
-bool screen_service_start_fetch(const String &path, String &error) {
+bool screen_service_start_fetch(const String &path, String &error,
+                                const String &currentImageUrl) {
   ScreenJob *job = new (std::nothrow) ScreenJob;
   if (job == nullptr) {
     error = "Không đủ bộ nhớ cho yêu cầu màn hình";
     return false;
   }
   job->path = path;
+  job->skipImageUrl = currentImageUrl;
   return enqueue_screen_job(job, error);
 }
 
