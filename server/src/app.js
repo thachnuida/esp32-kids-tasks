@@ -247,6 +247,38 @@ export function createApp({ store, parentPassword, deviceApiKey, cookieSecure = 
     });
   });
 
+   app.post('/api/v1/action/uncomplete-task', async (req, res) => {
+     const taskId = integer(req.body.task_id ?? req.body.taskId, 'ID công việc');
+     const taskBefore = store.get('SELECT * FROM tasks WHERE id=? AND deleted=0', taskId);
+     if (!taskBefore) throw new HttpError(404, 'Không tìm thấy công việc.');
+     if (req.body.child !== undefined
+       && store.resolveChild(req.body.child).id !== taskBefore.child_id) {
+       throw new HttpError(409, 'Công việc không thuộc về trẻ đã chọn.');
+     }
+     if (req.body.return_screen !== undefined && req.body.return_screen !== 'tasks') {
+       throw new HttpError(400, 'return_screen không hợp lệ.');
+     }
+     const task = store.editTask(taskId, { completed: 0 }, true);
+     const child = store.child(task.child_id);
+     const pet = store.pet(task.child_id);
+     const dashboard = store.snapshot(false);
+     const returnTasks = req.body.return_screen === 'tasks';
+     const rendered = returnTasks
+       ? await renderTaskScreen(child, store.day(child.id, task.date), task.date)
+       : await renderMainScreen(dashboard.children, dashboard.date);
+     const screenType = returnTasks ? 'TASK_SCREEN' : 'MAIN_SCREEN';
+     screenResponse(req, res, screenType, rendered, {
+       task, child: { id: child.id, name: child.name }, pet,
+       date: returnTasks ? task.date : dashboard.date,
+       screen: {
+         screen_type: screenType,
+         image_url: `${imageBaseUrl(req)}${rendered.image}`,
+         hotspots: rendered.hotspots,
+         screen_url: rendered.screen_url,
+       },
+     });
+   });
+
   app.use('/api', (req, res, next) => {
     const cookie = req.headers.cookie?.split(';').map(part => part.trim()).find(part => part.startsWith(`${cookieName}=`));
     const token = cookie?.slice(cookieName.length + 1) ?? '';

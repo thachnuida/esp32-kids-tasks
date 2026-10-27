@@ -169,7 +169,6 @@ function writeText(position = 'right' | 'left' | 'center', box, text, options = 
 }
 
 export async function renderMainScreen(children, selectedDate) {
-  console.log(children);
   // Convert Date to format "Thứ 2, <day>/<month>/<year>"
   const daysOfWeek = ['Chủ nhật', 'Thứ 2', 'Thứ 3', 'Thứ 4', 'Thứ 5', 'Thứ 6', 'Thứ 7'];
   selectedDate = new Date(selectedDate);
@@ -266,46 +265,61 @@ export async function renderMainScreen(children, selectedDate) {
 }
 
 export async function renderTaskScreen(child, tasks, selectedDate) {
+  console.log(tasks);
   const date = new Date(`${selectedDate}T00:00:00Z`);
-  const day = new Intl.DateTimeFormat('vi-VN', { timeZone: 'UTC', weekday: 'long' }).format(date);
+  const day = new Intl.DateTimeFormat('vi-VN', {  weekday: 'short',
+  year: 'numeric',
+  month: 'numeric',
+  day: 'numeric' }).format(date);
+  const background = await sharp(join(serverDirectory, 'static', 'assets', 'screens', 'tasks.jpg'))
+  .resize(width, height, { fit: 'fill' }).jpeg().toBuffer();
   const entries = tasks.slice(0, 8).map((task, index) => {
     const column = index % 2;
     const row = Math.floor(index / 2);
     const x = 10 + column * 235;
-    const y = 77 + row * 43;
-    return `<rect x="${x}" y="${y}" width="225" height="38" rx="8" fill="${task.completed ? '#dff3e5' : '#fff'}" stroke="#d7ddd9"/>
+    const y = 60 + row * 50;
+    return `<rect x="${x}" y="${y}" width="225" height="38" rx="8" fill="${task.completed ? '#bcf8a0' : '#ffc89b'}" stroke="#5f4006be"/>
       <rect x="${x + 9}" y="${y + 11}" width="16" height="16" rx="4" fill="${task.completed ? '#55ad75' : '#fff'}" stroke="#81a293"/>
       ${task.completed ? `<path d="m${x + 12} ${y + 19} 4 4 7-8" fill="none" stroke="white" stroke-width="2"/>` : ''}
-      <text x="${x + 33}" y="${y + 16}" class="task">${escapeXml(String(task.title).slice(0, 28))}</text>
-      <text x="${x + 33}" y="${y + 30}" class="reward">+${task.stars} vàng</text>`;
+      <text x="${x + 33}" y="${y + 25}" class="task">${escapeXml(String(task.title).slice(0, 28))}</text>
+      `;
   }).join('');
   const hotspots = [
-    { id: 'BTN_PREV_DAY', x1: 10, y1: 35, x2: 110, y2: 68,
+    { id: 'BTN_PREV_DAY', x1: 72, y1: 16, x2: 129, y2: 35,
       api: `/api/v1/screen/tasks?child=${child.id}&date=prev&from=${selectedDate}`, method: 'GET' },
-    { id: 'BTN_NEXT_DAY', x1: 370, y1: 35, x2: 470, y2: 68,
+    { id: 'BTN_NEXT_DAY', x1: 349, y1: 16, x2: 406, y2: 35,
       api: `/api/v1/screen/tasks?child=${child.id}&date=next&from=${selectedDate}`, method: 'GET' },
     ...tasks.slice(0, 8).map((task, index) => {
       const column = index % 2;
       const row = Math.floor(index / 2);
       const x = 10 + column * 235;
-      const y = 77 + row * 43;
+      const y = 60 + row * 50;
       return { id: `TASK_${task.id}`, x1: x, y1: y, x2: x + 225, y2: y + 38, taskId: task.id,
-        api: '/api/v1/action/complete-task', method: 'POST',
+        api: task.completed ? '/api/v1/action/uncomplete-task' : '/api/v1/action/complete-task', method: 'POST',
         body: { child: child.id, task_id: task.id, return_screen: 'tasks' } };
     }),
-    { id: 'BTN_BACK_HOME', x1: 100, y1: 275, x2: 380, y2: 312,
+    { id: 'BTN_BACK_HOME', x1: 413, y1: 16, x2: 463, y2: 35,
       api: '/api/v1/screen/main', method: 'GET' },
   ];
+
+  const isToday = selectedDate === new Date().toISOString().slice(0, 10);
+
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 480 320">
-    <style>text{font-family:Arial,sans-serif;fill:#283444}.title{font-size:15px;font-weight:bold}.small{font-size:11px}.task{font-size:12px;font-weight:bold}.reward{font-size:10px;fill:#54816c}</style>
-    <rect width="480" height="320" fill="#f6f7f2"/><rect width="480" height="29" fill="#30495c"/>
-    <text x="14" y="20" style="fill:white;font-size:13px;font-weight:bold">${escapeXml(child.name)} · DANH SÁCH VIỆC</text>
-    <rect x="10" y="35" width="100" height="33" rx="8" fill="#536c83"/><text x="60" y="56" text-anchor="middle" style="fill:white" class="small">HÔM QUA</text>
-    <rect x="370" y="35" width="100" height="33" rx="8" fill="#536c83"/><text x="420" y="56" text-anchor="middle" style="fill:white" class="small">NGÀY MAI</text>
-    <text x="240" y="56" text-anchor="middle" class="title">${escapeXml(day)} ${escapeXml(selectedDate)}</text>
+    <style>
+      text{font-family:Arial,sans-serif;fill:#283444}
+      .title{font-size:15px;font-weight:bold;fill: #fff;}
+      .title-today{font-size:15px;font-weight:bold;fill: #D5B301;}
+      .small{font-size:11px}
+      .task{font-size:16px;font-weight:bold}
+      .reward{font-size:10px;fill:#54816c}
+      </style>
+    
+    <image width="480" height="320" href="data:image/jpeg;base64,${background.toString('base64')}"/>
+
+    <text x="42" y="31" text-anchor="middle" class="title">${escapeXml(child.name)}</text>
+    <text x="240" y="33" text-anchor="middle" class="${isToday ? 'title-today' : 'title'}">${escapeXml(day)}</text>
     ${entries || '<text x="240" y="160" text-anchor="middle" class="small">Ngày này chưa có công việc</text>'}
-    <rect x="100" y="275" width="280" height="37" rx="9" fill="#d95f57"/>
-    <text x="240" y="298" text-anchor="middle" style="fill:white;font-size:13px;font-weight:bold">TRỞ VỀ MÀN HÌNH CHÍNH</text>
+
   </svg>`;
   return { image: await writeJpeg(svg), hotspots,
     screen_url: `/api/v1/screen/tasks?child=${child.id}&date=${selectedDate}` };
