@@ -48,12 +48,13 @@ test('pet state follows requirement priority and Vietnam night time', async () =
   assert.equal(petState({ heart: 90, energy: 90 }, day), 'ecstatic', 'missing health counts as 100%');
 });
 
-test('each screen slot uses its own animal set, clamped to level 20', async () => {
+test('each screen slot uses its own animal set, mapping 50 levels to 20 pictures', async () => {
   const { get_animal_sprite } = await import('../src/render.js');
   const posix = path => path.replaceAll('\\', '/');
-  assert.match(posix(get_animal_sprite(0, 3, 'hungry')), /kid0\/animal_lv03_hungry\.png$/);
-  assert.match(posix(get_animal_sprite(1, 3, 'hungry')), /kid1\/animal_lv03_hungry\.png$/);
-  assert.match(get_animal_sprite(1, 37, 'sleep'), /animal_lv20_sleep\.png$/);
+  assert.match(posix(get_animal_sprite(0, 12, 'hungry')), /kid0\/animal_lv05_hungry\.png$/);
+  assert.match(posix(get_animal_sprite(1, 12, 'hungry')), /kid1\/animal_lv05_hungry\.png$/);
+  assert.match(get_animal_sprite(1, 50, 'sleep'), /animal_lv20_sleep\.png$/);
+  assert.match(get_animal_sprite(1, 99, 'sleep'), /animal_lv20_sleep\.png$/);
   assert.equal(get_animal_sprite(5, 1, 'normal'), undefined);
 });
 

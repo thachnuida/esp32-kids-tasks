@@ -22,6 +22,8 @@ struct ServerScreen {
   String screenType;
   String imageUrl;
   String screenUrl;
+  // Server-requested delay before the next automatic refresh; 0 = device default.
+  uint32_t refreshAfterMs = 0;
   String child;
   String date;
   std::vector<ScreenHotspot> hotspots;

@@ -1,6 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { randomInt } from 'node:crypto';
 import { localDate, weekStart, weekday } from './time.js';
+import { animalForm, levelForExp, petStage, taskExp } from './progression.js';
 
 const vietnamClockFormatter = new Intl.DateTimeFormat('en-GB', {
   timeZone: 'Asia/Ho_Chi_Minh', hour: '2-digit', minute: '2-digit',
@@ -125,6 +126,11 @@ export class Store {
       }
       if (!profileColumns.includes('health_updated_at')) {
         this.db.exec('ALTER TABLE game_profiles ADD COLUMN health_updated_at TEXT');
+      }
+      // Levels follow the EXP curve in progression.js; recompute when the curve changes.
+      for (const profile of this.all('SELECT child_id,exp,level FROM game_profiles')) {
+        const level = levelForExp(profile.exp);
+        if (level !== profile.level) this.run('UPDATE game_profiles SET level=? WHERE child_id=?', level, profile.child_id);
       }
       if (!this.all('PRAGMA table_info(game_task_rewards)').some(column => column.name === 'active')) {
         this.db.exec('ALTER TABLE game_task_rewards ADD COLUMN active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0,1))');
@@ -298,15 +304,16 @@ export class Store {
     this.ensureGameProfile(task.child_id);
     if (!reward) {
       this.run(`INSERT INTO game_task_rewards(task_id,child_id,exp,gold,created_at,active)
-        VALUES(?,?,?,?,?,0)`, task.id, task.child_id, 100, randomInt(10, 21), this.timestamp());
+        VALUES(?,?,?,?,?,0)`, task.id, task.child_id, taskExp(task.stars), randomInt(10, 21), this.timestamp());
       reward = this.get('SELECT * FROM game_task_rewards WHERE task_id=?', task.id);
     }
     if (Boolean(reward.active) === shouldReward) return;
     const direction = shouldReward ? 1 : -1;
     const exp = reward.exp * direction;
     const gold = reward.gold * direction;
-    this.run(`UPDATE game_profiles SET exp=exp+?,level=CAST((exp+?+99)/100 AS INTEGER)+1,
-      gold=gold+? WHERE child_id=?`, exp, exp, gold, task.child_id);
+    const totalExp = this.get('SELECT exp FROM game_profiles WHERE child_id=?', task.child_id).exp + exp;
+    this.run('UPDATE game_profiles SET exp=?,level=?,gold=gold+? WHERE child_id=?',
+      totalExp, levelForExp(totalExp), gold, task.child_id);
     this.run('UPDATE game_task_rewards SET active=? WHERE task_id=?', Number(shouldReward), task.id);
     if (!shouldReward) return;
     const dayTasks = this.all(`SELECT completed,deleted FROM tasks WHERE child_id=? AND date=?
@@ -355,12 +362,14 @@ export class Store {
           health = nextHealth(health, heart, energy);
         }
       }
+      // Level always follows EXP (progression.js), even after manual database edits.
+      const level = levelForExp(profile.exp);
       this.run(`UPDATE game_profiles SET heart=?,heart_updated_at=?,energy=?,energy_updated_at=?,
-        energy_day_ticks=?,health=?,health_updated_at=? WHERE child_id=?`,
+        energy_day_ticks=?,health=?,health_updated_at=?,level=? WHERE child_id=?`,
       heart, new Date(heartAt).toISOString(), energy, new Date(energyAt).toISOString(),
-      daytimeTicks, health, new Date(healthAt).toISOString(), childId);
+      daytimeTicks, health, new Date(healthAt).toISOString(), level, childId);
       return {
-        exp: profile.exp, level: profile.level, stage: petStage(profile.level),
+        exp: profile.exp, level, form: animalForm(level), stage: petStage(level),
         heart, energy, health, gold: profile.gold, streak: profile.streak,
       };
     });
@@ -461,18 +470,6 @@ export class Store {
   }
 
   close() { this.db.close(); }
-}
-
-// Same rule as task rewards: every 100 EXP is one level, starting at level 1.
-function levelForExp(exp) {
-  return Math.floor((exp + 99) / 100) + 1;
-}
-
-function petStage(level) {
-  if (level <= 1) return 'egg';
-  if (level <= 4) return 'baby';
-  if (level <= 9) return 'adult';
-  return 'ultimate';
 }
 
 const HALF_HOUR = 30 * 60 * 1000;

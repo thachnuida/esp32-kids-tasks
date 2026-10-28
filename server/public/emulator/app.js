@@ -7,6 +7,13 @@ let currentImage;
 let busy = false;
 let optimisticHotspot;
 const logLines = [];
+// Same refresh policy as the firmware (esp32/src/main.cpp).
+const DEFAULT_REFRESH_MS = 5 * 60 * 1000;
+const MIN_SERVER_REFRESH_MS = 3000;
+const RETRY_AFTER_ERROR_MS = 10000;
+let refreshTimer;
+let refreshIntervalMs = DEFAULT_REFRESH_MS;
+let lastFetchAt = 0;
 
 function log(message) {
   logLines.push(`${new Date().toLocaleTimeString('vi-VN')} ${message}`);
@@ -87,7 +94,33 @@ function currentPath() {
   return currentScreen?.screen_url ?? '/api/v1/screen/main';
 }
 
-async function loadScreen(path, method = 'GET', body) {
+function scheduleRefresh(delay) {
+  clearTimeout(refreshTimer);
+  refreshTimer = undefined;
+  if (!apiKey || !currentScreen) return;
+  refreshTimer = setTimeout(autoRefresh, Math.max(0, delay));
+}
+
+function autoRefresh() {
+  refreshTimer = undefined;
+  if (!apiKey || !currentScreen) return;
+  // The device only refreshes when no request is pending; check again shortly.
+  if (busy) { scheduleRefresh(500); return; }
+  log('[Screen] Auto refresh');
+  run(() => loadScreen(currentPath(), 'GET', undefined, { skipUnchanged: true }));
+}
+
+function applyRefreshInterval(screen) {
+  const requested = Number(screen.refresh_after_ms);
+  refreshIntervalMs = Number.isFinite(requested) && requested > 0
+    ? Math.min(DEFAULT_REFRESH_MS, Math.max(MIN_SERVER_REFRESH_MS, requested))
+    : DEFAULT_REFRESH_MS;
+  lastFetchAt = Date.now();
+  if (requested > 0) log(`[Screen] Next refresh in ${refreshIntervalMs} ms (server request)`);
+  scheduleRefresh(refreshIntervalMs);
+}
+
+async function loadScreen(path, method = 'GET', body, { skipUnchanged = false } = {}) {
   const screen = await request(path, method, body);
   if (typeof screen.screen_type !== 'string'
     || !Array.isArray(screen.hotspots)
@@ -103,6 +136,15 @@ async function loadScreen(path, method = 'GET', body) {
       throw new Error('Tọa độ hotspot không hợp lệ.');
     }
     validateRequest(hotspot.api, hotspot.method, hotspot.body);
+  }
+  if (skipUnchanged && currentScreen && currentImage && screen.image_url === currentScreen.image_url) {
+    // Image names are content hashes: same URL means the same picture, so keep it.
+    currentScreen = screen;
+    draw();
+    applyRefreshInterval(screen);
+    log('[Screen] Refresh: image unchanged, skipped download/redraw');
+    status(`Sẵn sàng · ${screen.screen_type}${screen.date ? ` · ${screen.date}` : ''}`);
+    return;
   }
   const imageUrl = new URL(screen.image_url, location.href);
   // Render files belong to this server, even when PUBLIC_BASE_URL uses its LAN address.
@@ -126,6 +168,7 @@ async function loadScreen(path, method = 'GET', body) {
   currentImage = image;
   optimisticHotspot = undefined;
   draw();
+  applyRefreshInterval(screen);
   log(`[Screen] ${screen.screen_type} · ${screen.hotspots.length} hotspots · 480×320`);
   status(`Sẵn sàng · ${screen.screen_type}${screen.date ? ` · ${screen.date}` : ''}`);
 }
@@ -142,6 +185,8 @@ async function run(operation) {
     draw();
     status(error.message, true);
     log(`[Error] ${error.message}`);
+    // Like the device: keep the normal schedule, but wait at least 10 s after a failure.
+    scheduleRefresh(Math.max(lastFetchAt + refreshIntervalMs - Date.now(), RETRY_AFTER_ERROR_MS));
   } finally {
     busy = false;
     updateControls();
@@ -184,6 +229,8 @@ $('#connect-form').addEventListener('submit', event => {
 });
 $('#disconnect').addEventListener('click', () => {
   apiKey = '';
+  clearTimeout(refreshTimer);
+  refreshTimer = undefined;
   currentScreen = undefined;
   currentImage = undefined;
   optimisticHotspot = undefined;

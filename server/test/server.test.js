@@ -476,9 +476,11 @@ test('game task completion grants EXP and game gold once, and returns a rendered
     body: { child: 'AN', task_id: task.id },
   });
   assert.equal(completed.status, 200);
-  assert.equal(completed.body.pet.exp, 100);
-  assert.equal(completed.body.pet.level, 2);
-  assert.equal(completed.body.pet.stage, 'baby');
+  // 5 stars x 100 EXP; level 3 starts at 420 EXP and is still the first (egg) picture.
+  assert.equal(completed.body.pet.exp, 500);
+  assert.equal(completed.body.pet.level, 3);
+  assert.equal(completed.body.pet.form, 1);
+  assert.equal(completed.body.pet.stage, 'egg');
   assert.ok(completed.body.pet.gold >= 10 && completed.body.pet.gold <= 20);
   assert.equal(completed.body.task.completed, 1);
   assert.equal(completed.body.screen.screen_type, 'MAIN_SCREEN');
@@ -516,7 +518,7 @@ test('game task completion grants EXP and game gold once, and returns a rendered
   const secondCompletion = await f.request('/v1/action/complete-task', {
     method: 'POST', device: true, auth: false, body: { taskId: task.id },
   });
-  assert.equal(secondCompletion.body.pet.exp, 100);
+  assert.equal(secondCompletion.body.pet.exp, 500);
   assert.equal(secondCompletion.body.pet.gold, completed.body.pet.gold);
 });
 
@@ -537,6 +539,11 @@ test('game interactions validate actions, charge game gold and render task hotsp
   assert.equal(fed.status, 200);
   assert.equal(fed.body.pet.heart, 55);
   assert.equal(fed.body.pet.energy, 70);
+  assert.equal(fed.body.refresh_after_ms, 8000, 'reaction screen asks the device to refresh soon');
+  assert.equal(fed.body.screen.refresh_after_ms, 8000);
+  const main = await f.request('/v1/screen/main', { device: true, auth: false });
+  assert.equal(main.status, 200);
+  assert.equal(main.body.refresh_after_ms, undefined, 'normal screens keep the device default');
   assert.ok(fed.body.pet.gold >= 0);
   const invalid = await f.request('/v1/action/interact', {
     method: 'POST', device: true, auth: false, body: { child: childId, action: 'DANCE' },
@@ -556,11 +563,11 @@ test('game interactions validate actions, charge game gold and render task hotsp
   assert.equal(next.body.date, '2026-10-26');
 });
 
-test('pet stats decay over elapsed time and 1000 EXP evolves to ultimate', async t => {
+test('pet stats decay over elapsed time and reaching level 25 evolves to ultimate', async t => {
   const f = await fixture(t);
   const childId = await f.child();
   f.store.pet(childId);
-  f.store.run(`UPDATE game_profiles SET heart=100,energy=100,exp=800,level=9,
+  f.store.run(`UPDATE game_profiles SET heart=100,energy=100,exp=41500,level=24,
     heart_updated_at=?,energy_updated_at=? WHERE child_id=?`,
   f.store.timestamp(), f.store.timestamp(), childId);
   f.setNow('2026-10-25T18:59:59Z');
@@ -573,11 +580,13 @@ test('pet stats decay over elapsed time and 1000 EXP evolves to ultimate', async
     f.store.timestamp(), f.store.timestamp(), childId);
   f.store.editTask(task.id, { completed: 1 }, true);
   const evolved = f.store.pet(childId);
-  assert.equal(evolved.exp, 900);
-  assert.equal(evolved.level, 10);
+  assert.equal(evolved.exp, 42000);
+  assert.equal(evolved.level, 25);
+  assert.equal(evolved.form, 10);
   assert.equal(evolved.stage, 'ultimate');
-  f.store.run('UPDATE game_profiles SET exp=1000,level=11 WHERE child_id=?', childId);
-  assert.equal(f.store.pet(childId).stage, 'ultimate');
+  f.store.run('UPDATE game_profiles SET exp=999999 WHERE child_id=?', childId);
+  assert.equal(f.store.pet(childId).level, 50, 'level is capped at 50');
+  assert.equal(f.store.pet(childId).form, 20);
 });
 
 test('energy is hunger: drops 5%/hour by day only and bedtime no longer refills it', async t => {
@@ -642,15 +651,15 @@ test('parents can view and edit pet stats from the admin API', async t => {
   assert.equal((await fetch(`${f.base}${pets[first].sprite}`)).status, 200);
 
   const updated = await f.request(`/children/${first}/pet`, {
-    method: 'PUT', body: { heart: 20, energy: 10, health: 25, gold: 99, exp: 450 },
+    method: 'PUT', body: { heart: 20, energy: 10, health: 25, gold: 99, exp: 9240 },
   });
   assert.equal(updated.status, 200);
   assert.deepEqual((({ heart, energy, health, gold, exp, level, stage }) =>
     ({ heart, energy, health, gold, exp, level, stage }))(updated.body),
-  { heart: 20, energy: 10, health: 25, gold: 99, exp: 450, level: 6, stage: 'adult' });
+  { heart: 20, energy: 10, health: 25, gold: 99, exp: 9240, level: 12, stage: 'adult' });
   const after = (await f.request('/dashboard')).body.all_children.find(child => child.id === first).pet;
   assert.equal(after.state, 'sick');
-  assert.match(after.sprite, /kid0\/animal_lv06_sick\.png$/);
+  assert.match(after.sprite, /kid0\/animal_lv05_sick\.png$/, 'level 12 uses picture 5');
 
   const partial = await f.request(`/children/${first}/pet`, { method: 'PUT', body: { health: 90 } });
   assert.equal(partial.body.health, 90);
@@ -714,7 +723,7 @@ test('all hotspot requests can be executed directly and return the next screen',
   assert.equal(completed.status, 200);
   assert.equal(completed.body.screen_type, 'TASK_SCREEN');
   assert.equal(completed.body.date, '2026-10-27');
-  assert.equal(completed.body.pet.exp, 100);
+  assert.equal(completed.body.pet.exp, 500);
   const reloaded = await f.request(completed.body.screen_url.slice(4), { device: true });
   assert.equal(reloaded.body.screen_type, 'TASK_SCREEN');
   const back = await execute(completed.body.hotspots.find(item => item.id === 'BTN_BACK_HOME'));

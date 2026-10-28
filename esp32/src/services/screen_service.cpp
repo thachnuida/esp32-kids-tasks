@@ -202,6 +202,7 @@ bool request_screen(const String &method, const String &path,
   screen.screenType = document["screen_type"].as<String>();
   screen.imageUrl = document["image_url"].as<String>();
   screen.screenUrl = document["screen_url"].as<String>();
+  screen.refreshAfterMs = document["refresh_after_ms"] | 0U;
   if (!valid_api_path(screen.screenUrl) || document["hotspots"].size() > 12) {
     error = "Invalid screen refresh URL or too many hotspots";
     return false;

@@ -39,14 +39,20 @@ function fixture() {
     return elements.get(selector);
   };
   let handler = async path => ({ status: 200, body: path.includes('/screen/tasks') ? taskScreen : mainScreen });
+  // Fake timers: tests fire them explicitly instead of waiting minutes.
+  const timers = new Map();
+  let nextTimer = 1;
+  let imageLoads = 0;
   const context = createContext({
     document: { querySelector: element },
     location: { href: 'http://localhost/emulator' },
-    performance, URL, URLSearchParams, AbortSignal, setTimeout, clearTimeout,
+    performance, URL, URLSearchParams, AbortSignal,
+    setTimeout: (callback, delay) => { timers.set(nextTimer, { callback, delay }); return nextTimer++; },
+    clearTimeout: id => { timers.delete(id); },
     Image: class {
       naturalWidth = 480;
       naturalHeight = 320;
-      set src(value) { if (value) queueMicrotask(() => this.onload()); }
+      set src(value) { if (value) { imageLoads++; queueMicrotask(() => this.onload()); } }
     },
     fetch: async (path, options) => {
       requests.push({ path, options });
@@ -69,9 +75,18 @@ function fixture() {
   const touch = (x, y) => dispatch('#screen', 'pointerdown', {
     clientX: 100 + x / 2, clientY: 50 + y / 2,
   });
+  // The only long-lived timer is the auto refresh (JPEG load timeouts are cleared on load).
+  const refreshTimers = () => [...timers.values()];
+  const fireRefresh = async () => {
+    const [id, timer] = [...timers.entries()].at(-1);
+    timers.delete(id);
+    timer.callback();
+    await settle();
+  };
   return {
     element, requests, paints, mainScreen, taskScreen, connect, dispatch, touch, settle,
-    setHandler: value => { handler = value; },
+    setHandler: value => { handler = value; }, refreshTimers, fireRefresh,
+    imageLoads: () => imageLoads,
   };
 }
 
@@ -127,6 +142,43 @@ test('emulator follows arbitrary server-provided API requests without action map
   f.dispatch('#refresh', 'click');
   await f.settle();
   assert.equal(f.requests.at(-1).path, '/api/v1/new-feature?mode=refresh');
+});
+
+test('emulator auto-refreshes like the ESP32: 5 min default, server delay, skip unchanged image', async () => {
+  const f = fixture();
+  await f.connect();
+  assert.deepEqual(f.refreshTimers().map(timer => timer.delay), [300000]);
+
+  // A reaction screen asks for an 8 s refresh.
+  const reaction = { ...f.mainScreen, image_url: '/static/renders/screen_eat1.jpg', refresh_after_ms: 8000 };
+  f.setHandler(async () => ({ status: 200, body: reaction }));
+  f.touch(204, 290);
+  await f.settle();
+  assert.deepEqual(f.refreshTimers().map(timer => timer.delay), [8000]);
+  assert.match(f.element('#log').textContent, /Next refresh in 8000 ms/);
+
+  // Refresh returns a new image: downloaded, then back to the 5 minute default.
+  f.setHandler(async () => ({ status: 200, body: f.mainScreen }));
+  let loads = f.imageLoads();
+  await f.fireRefresh();
+  assert.equal(f.requests.at(-1).path, '/api/v1/screen/main');
+  assert.equal(f.imageLoads(), loads + 1);
+  assert.deepEqual(f.refreshTimers().map(timer => timer.delay), [300000]);
+
+  // Same image URL on the next refresh: no JPEG download.
+  loads = f.imageLoads();
+  await f.fireRefresh();
+  assert.equal(f.imageLoads(), loads);
+  assert.match(f.element('#log').textContent, /image unchanged, skipped download/);
+
+  // A failed refresh retries no sooner than 10 s.
+  f.setHandler(async () => ({ status: 500, body: { error: 'boom' } }));
+  await f.fireRefresh();
+  assert.match(f.element('#status').textContent, /boom/);
+  assert.ok(f.refreshTimers().every(timer => timer.delay >= 10000));
+
+  f.dispatch('#disconnect', 'click');
+  assert.equal(f.refreshTimers().length, 0);
 });
 
 test('emulator rejects external, legacy and invalid request descriptors', async () => {

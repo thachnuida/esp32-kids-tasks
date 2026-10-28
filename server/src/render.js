@@ -5,6 +5,7 @@ import { dirname, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import sharp from 'sharp';
 import { pickPetQuote } from './pet-quotes.js';
+import { animalForm } from './progression.js';
 
 const serverDirectory = fileURLToPath(new URL('../', import.meta.url));
 const renderDirectory = join(serverDirectory, 'static', 'renders');
@@ -97,7 +98,8 @@ const PET_STATE_RULES = [
   ['happy', pet => Math.min(pet.heart, pet.energy, pet.health) >= 60],
 ];
 export const REACTION_STATES = { FEED: 'eating', PLAY: 'playing', HEAL: 'healing' };
-export const ANIMAL_MAX_LEVEL = 20;
+// How long a reaction (eating/playing/healing) stays before the device refreshes.
+export const REACTION_DISPLAY_MS = 8000;
 
 function isNightInVietnam(now) {
   const local = new Date(now.getTime() + 7 * 60 * 60 * 1000);
@@ -115,13 +117,14 @@ export function petState(pet, now = new Date()) {
 
 /**
  * Sprite for the child shown in screen slot `slot` (0 = left, 1 = right):
- * static/assets/pets/kid<slot>/animal_lv<NN>_<state>.png. Levels above 20 reuse level 20.
+ * static/assets/pets/kid<slot>/animal_lv<NN>_<state>.png, where NN is the animal form (1-20)
+ * for the pet level (1-50), see progression.js.
  * Returns undefined when that animal set is missing.
  */
 export function get_animal_sprite(slot, level, state) {
-  const safeLevel = Math.min(ANIMAL_MAX_LEVEL, Math.max(1, Math.trunc(Number(level)) || 1));
+  const form = animalForm(level);
   const folder = join(serverDirectory, 'static', 'assets', 'pets', `kid${slot}`);
-  const name = `animal_lv${String(safeLevel).padStart(2, '0')}`;
+  const name = `animal_lv${String(form).padStart(2, '0')}`;
   return [`${name}_${state}.png`, `${name}_normal.png`, `${name}.png`]
     .map(file => join(folder, file)).find(path => existsSync(path));
 }
@@ -223,6 +226,8 @@ export async function renderMainScreen(children, selectedDate, { reaction, now =
   const background = await sharp(join(serverDirectory, 'static', 'assets', 'screens', 'main.jpg'))
     .resize(width, height, { fit: 'fill' }).jpeg().toBuffer();
   const visible = children.slice(0, 2);
+  const reactionShown = visible.some(child => reaction && reaction.childId === child.id
+    && REACTION_STATES[reaction.action]);
   const states = visible.map(child => (reaction && reaction.childId === child.id
     && REACTION_STATES[reaction.action]) || petState(child.pet, now));
   const spritePaths = await Promise.all(visible.map((child, index) =>
@@ -304,7 +309,8 @@ export async function renderMainScreen(children, selectedDate, { reaction, now =
     speechBubble(index * 240 + 120, pickPetQuote(states[index], child.id, now))).join('');
   const overlay = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">${bubbles}</svg>`;
   const image = await writeJpeg(svg, sprites, overlay);
-  return { image, hotspots, screen_url: '/api/v1/screen/main' };
+  return { image, hotspots, screen_url: '/api/v1/screen/main',
+    ...(reactionShown ? { refresh_after_ms: REACTION_DISPLAY_MS } : {}) };
 
 }
 

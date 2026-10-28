@@ -132,7 +132,7 @@ function renderPet(child) {
   if (pet?.sprite && sprite.getAttribute('src') !== pet.sprite) sprite.src = pet.sprite;
   sprite.alt = pet ? `${child.name}: ${petStateNames[pet.state] ?? pet.state}` : '';
   $('#pet-summary').innerHTML = pet ? `<div class="state">${esc(petStateNames[pet.state] ?? pet.state)}</div>
-    <div class="meta">Cấp ${pet.level} · ${esc(petStages[pet.stage] ?? pet.stage)} · ${pet.exp} EXP · ${pet.gold} vàng</div>
+    <div class="meta">Cấp ${pet.level}/50 · Hình ${pet.form}/20 · ${esc(petStages[pet.stage] ?? pet.stage)} · ${pet.exp} EXP · ${pet.gold} vàng</div>
     ${bar('Tim', pet.heart, '#ed7186')}${bar('Năng lượng', pet.energy, '#54b990')}${bar('Sức khỏe', pet.health, '#4caf50')}
     ${pet.sprite ? '' : '<p class="note">Chỉ 2 trẻ đầu tiên đang hiển thị trên ESP32 mới có hình thú cưng.</p>'}`
     : empty('Chọn trẻ để xem thú cưng.');

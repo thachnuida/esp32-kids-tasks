@@ -24,7 +24,7 @@ test('complete/uncomplete reverses exact rewards, supports negative gold and ret
   for (let cycle = 0; cycle < 3; cycle++) {
     store.editTask(task.id, { completed: 1 }, true);
     assert.equal(store.pet(1).gold, reward.gold - 10);
-    assert.equal(store.pet(1).exp, 100);
+    assert.equal(store.pet(1).exp, 500);
     store.editTask(task.id, { completed: 0 }, true);
     store.editTask(task.id, { completed: 0 }, true);
     assert.equal(store.pet(1).gold, -10);
@@ -33,12 +33,12 @@ test('complete/uncomplete reverses exact rewards, supports negative gold and ret
     assert.equal(store.pet(1).stage, 'egg');
     assert.throws(() => store.interact(1, 'FEED'), { status: 409 });
     store.editTask(task.id, { completed: 1 }, true);
-    assert.equal(store.pet(1).level, 2);
-    assert.equal(store.pet(1).stage, 'baby');
+    assert.equal(store.pet(1).level, 3);
+    assert.equal(store.pet(1).stage, 'egg');
     assert.equal(store.get('SELECT gold FROM game_task_rewards WHERE task_id=?', task.id).gold, reward.gold);
   }
   store.editTask(task.id, { title: 'Việc mới', stars: 9 });
-  assert.equal(store.pet(1).exp, 100);
+  assert.equal(store.pet(1).exp, 500, 'the reward is fixed when first completed');
   store.editTask(task.id, { deleted: 1 });
   assert.equal(store.pet(1).exp, 0);
   assert.equal(store.pet(1).gold, -10);
@@ -83,7 +83,7 @@ test('legacy database migrates without losing profiles or rewards and persists r
 test('reward reversal recalculates evolution and leaves other tasks rewards intact', t => {
   const { store, task } = fixture(t);
   store.ensureGameProfile(1);
-  store.run('UPDATE game_profiles SET exp=800,level=9 WHERE child_id=1');
+  store.run('UPDATE game_profiles SET exp=41500,level=24 WHERE child_id=1');
   store.editTask(task.id, { completed: 1 });
   const gold = store.pet(1).gold;
   assert.equal(store.pet(1).stage, 'ultimate');
@@ -91,11 +91,30 @@ test('reward reversal recalculates evolution and leaves other tasks rewards inta
   store.editTask(other.id, { completed: 1 });
   const total = store.pet(1).gold;
   store.editTask(task.id, { completed: 0 });
-  assert.equal(store.pet(1).exp, 900);
+  assert.equal(store.pet(1).exp, 41700);
   assert.equal(store.pet(1).gold, total - gold);
   store.editTask(other.id, { completed: 0 });
-  assert.equal(store.pet(1).exp, 800);
-  assert.equal(store.pet(1).level, 9);
+  assert.equal(store.pet(1).exp, 41500);
+  assert.equal(store.pet(1).level, 24);
   assert.equal(store.pet(1).stage, 'adult');
   assert.equal(store.pet(1).gold, 0);
+});
+
+test('progression: 50 levels on a linear curve, about one year, 20 pictures', async () => {
+  const { expForLevel, levelForExp, animalForm, petStage, taskExp, MAX_LEVEL } = await import('../src/progression.js');
+  assert.equal(taskExp(1), 100);
+  assert.equal(taskExp(3), 300);
+  assert.equal(expForLevel(1), 0);
+  assert.equal(expForLevel(2), 140);
+  assert.equal(expForLevel(3), 420);
+  assert.equal(levelForExp(139), 1);
+  assert.equal(levelForExp(140), 2);
+  assert.equal(levelForExp(expForLevel(MAX_LEVEL) + 1e6), 50);
+  const days = expForLevel(MAX_LEVEL) / 480; // ~80% of six 1-star tasks per day
+  assert.ok(days > 330 && days < 400, `${days} days to level 50`);
+  assert.deepEqual([1, 3, 4, 12, 25, 50].map(animalForm), [1, 1, 2, 5, 10, 20]);
+  assert.deepEqual([1, 4, 12, 25].map(petStage), ['egg', 'baby', 'adult', 'ultimate']);
+  for (let level = 2; level <= MAX_LEVEL; level++) {
+    assert.ok(animalForm(level) - animalForm(level - 1) <= 1, 'never skips a picture');
+  }
 });

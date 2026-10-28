@@ -163,6 +163,8 @@ export function createApp({ store, parentPassword, deviceApiKey, cookieSecure = 
       image_url: `${imageBaseUrl(req)}${rendered.image}`,
       hotspots: rendered.hotspots,
       screen_url: rendered.screen_url,
+      // Short-lived screens (pet reactions) ask the device to refresh sooner than usual.
+      ...(rendered.refresh_after_ms ? { refresh_after_ms: rendered.refresh_after_ms } : {}),
       ...data,
     });
   };
@@ -213,6 +215,7 @@ export function createApp({ store, parentPassword, deviceApiKey, cookieSecure = 
         image_url: `${imageBaseUrl(req)}${rendered.image}`,
         hotspots: rendered.hotspots,
         screen_url: rendered.screen_url,
+        ...(rendered.refresh_after_ms ? { refresh_after_ms: rendered.refresh_after_ms } : {}),
       },
     });
   });

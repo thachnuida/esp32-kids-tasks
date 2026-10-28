@@ -21,6 +21,8 @@ constexpr uint32_t kOfflineRetryMs = 10000;
 // Screen content changes slowly (speech line every 10 min, stats every 30+ min);
 // taps always return a fresh screen, so a long refresh keeps touch responsive.
 constexpr uint32_t kScreenRefreshMs = 5UL * 60UL * 1000UL;
+// Bounds for a server-requested refresh (e.g. 8 s pet reaction screens).
+constexpr uint32_t kMinServerRefreshMs = 3000;
 constexpr size_t kJpegBufferBytes = 49152;
 
 TFT_eSPI display;
@@ -38,6 +40,20 @@ bool offlineNoticeShown;
 // Something other than activeJpeg is on screen (message/notice), so the next
 // refresh must redraw even if the server image is unchanged.
 bool screenDirty = true;
+// Delay before the next automatic refresh of the screen currently shown.
+uint32_t refreshIntervalMs = kScreenRefreshMs;
+// The 10 s retry back-off applies only after a failed request.
+bool lastRequestFailed;
+
+void apply_refresh_interval(const BonbaUi::ServerScreen &screen) {
+  refreshIntervalMs = screen.refreshAfterMs == 0
+      ? kScreenRefreshMs
+      : constrain(screen.refreshAfterMs, kMinServerRefreshMs, kScreenRefreshMs);
+  if (screen.refreshAfterMs != 0) {
+    Serial.printf("[Screen] Next refresh in %lu ms (server request)\n",
+                  static_cast<unsigned long>(refreshIntervalMs));
+  }
+}
 
 bool draw_jpeg(int16_t x, int16_t y, uint16_t width, uint16_t height,
                uint16_t *bitmap) {
@@ -102,8 +118,10 @@ bool fetch_and_draw(const String &path) {
     return false;
   }
   activeScreen = nextScreen;
+  apply_refresh_interval(activeScreen);
   hotspotHighlighted = false;
   screenDirty = false;
+  lastRequestFailed = false;
   log_screen_hotspots();
   lastFetchAt = millis();
   return true;
@@ -173,6 +191,7 @@ void process_screen_result() {
   if (!result.ok) {
     BonbaUi::screen_service_recycle(std::move(result.jpeg));
     Serial.printf("[Screen] Request failed: %s\n", result.error.c_str());
+    lastRequestFailed = true;
     restore_highlight();
     show_notice(result.error);
     return;
@@ -180,6 +199,8 @@ void process_screen_result() {
   if (result.imageUnchanged) {
     // Same picture as on screen: keep activeJpeg, only take the new hotspots/URL.
     activeScreen = result.screen;
+    apply_refresh_interval(activeScreen);
+    lastRequestFailed = false;
     BonbaUi::screen_service_recycle(std::move(result.jpeg));
     lastFetchAt = millis();
     Serial.println("[Screen] Refresh: image unchanged, skipped download/redraw");
@@ -187,10 +208,15 @@ void process_screen_result() {
   }
   const JRESULT decoded = TJpgDec.drawJpg(0, 0, result.jpeg.data(), result.jpeg.size());
   if (decoded != JDR_OK) {
+    lastRequestFailed = true;
+    // Hand the buffer back so the next download reuses it instead of allocating.
+    BonbaUi::screen_service_recycle(std::move(result.jpeg));
     show_message("Không giải mã được ảnh màn hình", TFT_RED);
     return;
   }
   activeScreen = result.screen;
+  apply_refresh_interval(activeScreen);
+  lastRequestFailed = false;
   activeJpeg.swap(result.jpeg);
   BonbaUi::screen_service_recycle(std::move(result.jpeg));
   hotspotHighlighted = false;
@@ -278,8 +304,8 @@ void loop() {
       && (lastScreenAttemptAt == 0
           || now - lastScreenAttemptAt >= kOfflineRetryMs);
   const bool refreshDue = lastFetchAt != 0
-      && now - lastFetchAt >= kScreenRefreshMs
-      && now - lastScreenAttemptAt >= kOfflineRetryMs;
+      && now - lastFetchAt >= refreshIntervalMs
+      && (!lastRequestFailed || now - lastScreenAttemptAt >= kOfflineRetryMs);
   if (!actionPending && (initialFetchDue || refreshDue)) {
     String error;
     const String path = activeScreen.screenUrl.isEmpty()

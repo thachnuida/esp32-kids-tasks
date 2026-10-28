@@ -28,8 +28,10 @@ Hệ thống hoạt động theo mô hình **Server-Driven UI (Thin Client)**. B
 ### 1. Game Logic Engine
 
 * **Thuộc tính Thú cưng:**
-* `EXP` (Kinh nghiệm) & `Level` (Cấp độ): Tăng khi hoàn thành công việc.
-* `Stage` (Tầng tiến hóa): `egg` (Cấp 1) $\rightarrow$ `baby` (Cấp 2-4) $\rightarrow$ `adult` (Cấp 5-9) $\rightarrow$ `ultimate` (Cấp 10+).
+* `EXP` (Kinh nghiệm): Hoàn thành việc lần đầu nhận **số sao của việc × 100 EXP** (việc 0 sao không có EXP).
+* `Level` (Cấp độ, 1–50): Tính từ EXP theo đường cong tuyến tính, lên cấp L cần thêm `140 × L` EXP; tổng EXP để đạt cấp L là `70 × (L − 1) × L` (cấp 2: 140, cấp 3: 420, cấp 10: 6.300, cấp 25: 42.000, cấp 50: 171.500). Trần cấp 50, EXP vẫn cộng tiếp. Mục tiêu: khoảng 480 EXP/ngày (~80% của 6 việc 1 sao) đạt cấp 50 sau khoảng 1 năm. Cấp luôn tính lại từ EXP, kể cả khi đổi đường cong hoặc sửa EXP.
+* `Form` (Hình con vật, 1–20): `1 + floor((Level − 1) × 19 / 49)`, khoảng 2,5 cấp một hình, không bỏ qua hình nào (cấp 1–3: hình 1, cấp 12: hình 5, cấp 25: hình 10, cấp 50: hình 20).
+* `Stage` (Tầng tiến hóa) theo hình: `egg` (hình 1) $\rightarrow$ `baby` (hình 2-4) $\rightarrow$ `adult` (hình 5-9) $\rightarrow$ `ultimate` (hình 10+).
 * `Heart` (Tim/Hạnh phúc, 0-100%): Tự giảm 5%/2 tiếng. Tăng khi bé bấm `CHƠI`.
 * `Energy` (Năng lượng = Đói/No, 0-100%; 100% là no căng, 0% là đói lả): Tự giảm 5%/tiếng trong khoảng 06:30–21:30 (giờ Việt Nam), không giảm ban đêm vì thú cưng đang ngủ. Tăng khi bé bấm `ĂN`. Năng lượng không còn gắn với việc đi ngủ; nhiệm vụ "Đi ngủ đúng giờ" chỉ nhận thưởng EXP/Vàng như việc thường.
 * `Health` (Sức khỏe, 0-100%): Lưu trong `game_profiles`, mặc định 100%. Cứ mỗi 2 tiếng: giảm 10% nếu `Energy` < 15%, giảm 5% nếu `Heart` < 15% (hai mức cộng dồn); nếu `Energy` ≥ 50% và `Heart` ≥ 50% thì tự hồi 2%. Tăng khi bé bấm `Y TẾ`.
@@ -68,7 +70,7 @@ Hệ thống hoạt động theo mô hình **Server-Driven UI (Thin Client)**. B
 | `PLAY` | `playing` | Vờn quả bóng len |
 | `HEAL` | `healing` | Dán băng cá nhân, chữ thập xanh lấp lánh |
 
-* Lần làm mới kế tiếp bằng `screen_url` (tự động sau 5 phút hoặc khi chuyển màn hình) quay về trạng thái tính theo chỉ số; backend không lưu trạng thái phản ứng. Interact bị từ chối (không đủ Vàng) không hiển thị phản ứng.
+* Màn hình phản ứng trả thêm `refresh_after_ms: 8000`; thiết bị tự làm mới bằng `screen_url` sau 8 giây (hoặc sớm hơn khi chuyển màn hình) và quay về trạng thái tính theo chỉ số; backend không lưu trạng thái phản ứng. Interact bị từ chối (không đủ Vàng) không hiển thị phản ứng.
 
 
 * **API Xử lý Tương tác Game:**
@@ -77,7 +79,7 @@ Hệ thống hoạt động theo mô hình **Server-Driven UI (Thin Client)**. B
 * `GET /api/v1/screen/main`: Trả màn hình chính.
 * `GET /api/v1/screen/tasks?child=1&date=YYYY-MM-DD`: Trả màn hình việc cho trẻ/ngày. Có thể dùng `date=prev` hoặc `date=next` kèm `from=YYYY-MM-DD` để chuyển từ ngày đang xem, không luôn tính từ hôm nay.
 * `child` có thể là ID trẻ (ưu tiên trong hotspots) hoặc tên như `AN`. Các request API thiết bị dùng `Authorization: Bearer <DEVICE_API_KEY>`; không nhúng khóa vào ảnh, hotspots hoặc mã nguồn.
-* Complete lần đầu nhận 100 EXP và 10–20 vàng ngẫu nhiên, lưu phần thưởng cố định cho task. Uncomplete trừ lại đúng EXP/vàng đã thưởng; complete lại cộng đúng số cũ, không random lại. Gửi lặp cùng trạng thái không cộng/trừ thêm. Level/stage tính lại theo EXP khi tăng hoặc giảm. Vàng được phép âm nếu đã tiêu trước khi thu hồi, không được mua đồ khi không đủ vàng. Xóa việc đã hoàn thành cũng thu hồi phần thưởng. Áp dụng nhất quán cho API thiết bị và quản lý; vàng game tách biệt với sao tuần.
+* Complete lần đầu nhận `số sao × 100` EXP và 10–20 vàng ngẫu nhiên, lưu phần thưởng cố định cho task (sửa số sao sau đó không đổi phần thưởng đã lưu). Uncomplete trừ lại đúng EXP/vàng đã thưởng; complete lại cộng đúng số cũ, không random lại. Gửi lặp cùng trạng thái không cộng/trừ thêm. Level/stage tính lại theo EXP khi tăng hoặc giảm. Vàng được phép âm nếu đã tiêu trước khi thu hồi, không được mua đồ khi không đủ vàng. Xóa việc đã hoàn thành cũng thu hồi phần thưởng. Áp dụng nhất quán cho API thiết bị và quản lý; vàng game tách biệt với sao tuần.
 * `POST /api/v1/action/uncomplete-task`: Nhận cùng body như complete-task, đổi trạng thái thành chưa xong và trả màn hình cùng EXP/vàng đã điều chỉnh.
 * POST hoàn thành việc với `return_screen: "tasks"` trong body trả ngay màn hình việc của ngày task; bỏ trường này vẫn trả trang chủ. POST interact trả trang chủ đã cập nhật.
 
@@ -133,6 +135,7 @@ Xây dựng module vẽ giao diện khung hình $480 \times 320$ px và xuất r
 
 **Quy tắc hợp đồng JSON:**
 * GET và POST thành công đều trả `screen_type`, `image_url`, `screen_url`, `hotspots` ở cấp cao nhất. Client hiển thị ngay phản hồi, không tự suy luận màn hình hoặc gọi thêm API theo tên action.
+* `refresh_after_ms` (tùy chọn, số nguyên ms): backend yêu cầu lần tự làm mới kế tiếp sớm hơn mặc định, hiện dùng 8000 cho màn hình phản ứng. Firmware giới hạn trong 3 giây–5 phút; thiếu trường này thì dùng mặc định 5 phút.
 * `screen_url` là đường dẫn GET để làm mới màn hình hiện tại; backend trả đủ trẻ/ngày trong URL khi cần. URL khởi động mặc định là `/api/v1/screen/main`.
 * `api` phải là đường dẫn tương đối bắt đầu bằng `/api/v1/` trên server đã cấu hình; client không thực thi URL ngoài hoặc đường dẫn vượt phạm vi này.
 * `method` bắt buộc là `GET` hoặc `POST`. GET không có `body`; POST có `body` là JSON object và gửi `Content-Type: application/json`.
@@ -152,6 +155,7 @@ static/assets/pets/{pet_type}/{stage}_{state}.png
 ```
 
 
+* **Bộ ảnh con vật theo trẻ:** `static/assets/pets/kid<slot>/animal_lv<NN>_<state>.png`, `slot` là vị trí trên màn hình (0 = trái, 1 = phải), `NN` là **hình** 01–20 tính từ cấp (không phải số cấp). Bộ `{pet_type}/{stage}_{state}.png` bên trên chỉ còn dùng khi thiếu bộ ảnh của trẻ.
 * **Cấu trúc File Asset:**
 * `{stage}`: `egg`, `baby`, `adult`, `ultimate`.
 * `{state}`: 9 trạng thái theo chỉ số `sick`, `sleep`, `starving`, `hungry`, `sad`, `bored`, `ecstatic`, `happy`, `normal` và 3 trạng thái phản ứng `eating`, `playing`, `healing` (xem mục Trạng thái thú cưng).
@@ -198,7 +202,7 @@ static/assets/pets/{pet_type}/{stage}_{state}.png
 3. **Gửi Request ngầm:** Đưa request vào tác vụ FreeRTOS nền. Gọi `server_url + hotspot.api` bằng `hotspot.method` và gửi nguyên `hotspot.body` nếu là POST. Không có switch/if theo FEED, OPEN_TASKS, PREV_DAY, NEXT_DAY hoặc ID nút để chọn API.
 4. **Cập nhật màn hình:** Nhận gói JSON + JPEG mới từ Server trả về và vẽ lại khung hình hoàn chỉnh, xóa highlight. Giữ JPEG hiện tại trong RAM để khôi phục khi không gửi được request hoặc request lỗi, rồi hiện thông báo lỗi.
 
-* **Điều phối:** Trong khi request đang xử lý, không nhận thêm thao tác; log rõ lý do bỏ qua. Tự làm mới mỗi 5 phút; nếu `image_url` trả về trùng ảnh đang hiển thị (tên ảnh theo hash nội dung) thì chỉ cập nhật hotspots/`screen_url`, không tải lại JPEG và không vẽ lại, trừ khi màn hình đang có thông báo/lỗi đè lên. Khi lỗi, chờ ít nhất 10 giây sau khi request kết thúc trước khi tự thử lại. Lấy mốc thời gian sau khi xử lý/vẽ kết quả để tránh phép trừ unsigned với timestamp cũ gây vòng lặp tải liên tục.
+* **Điều phối:** Trong khi request đang xử lý, không nhận thêm thao tác; log rõ lý do bỏ qua. Tự làm mới mỗi 5 phút, hoặc sau `refresh_after_ms` nếu server gửi; nếu `image_url` trả về trùng ảnh đang hiển thị (tên ảnh theo hash nội dung) thì chỉ cập nhật hotspots/`screen_url`, không tải lại JPEG và không vẽ lại, trừ khi màn hình đang có thông báo/lỗi đè lên. Khi lỗi, chờ ít nhất 10 giây sau khi request kết thúc trước khi tự thử lại (khoảng chờ này chỉ áp dụng sau request lỗi). Lấy mốc thời gian sau khi xử lý/vẽ kết quả để tránh phép trừ unsigned với timestamp cũ gây vòng lặp tải liên tục.
 * **Tọa độ cảm ứng:** Gốc trái trên `(0,0)`, phải dưới `(479,319)`. Với XPT2046 rotation 1 hiện tại, raw X quy đổi thành X màn hình đảo chiều; raw Y thành Y màn hình, không hoán đổi hai trục.
 * **Chẩn đoán Serial:** Log khởi tạo touch, DOWN (raw X/Y, áp lực, mapped X/Y, pending), HIT/MISS, UP, method/API của hotspot, lỗi request và danh sách vùng sau mỗi lần tải màn hình. Không log liên tục khi giữ tay.
 
@@ -228,7 +232,7 @@ ID trẻ `1`, task `101` và ngày trong bảng chỉ là ví dụ. Backend xu�
 
 1. **Test Mất mạng Wi-Fi:** Ngắt Wi-Fi nhà $\rightarrow$ ESP32 hiển thị icon mất mạng và tự thử kết nối lại sau mỗi 10 giây mà không bị reset đơ máy.
 2. **Test Cảm ứng Nhạy:** Chạm vào ô việc $\rightarrow$ Phải nghe tiếng Beep và thấy ô tick đổi màu xanh lập tức trong $<10\text{ms}$ trước khi ảnh từ Server load xong.
-3. **Test Tiến hóa:** Giả lập trên Backend bé đạt $1000$ EXP $\rightarrow$ Server tự chuyển `stage` từ `adult` sang `ultimate`, render ảnh thú cưng dạng Thần thoại mới toàn màn hình cho ESP32 hiển thị.
+3. **Test Tiến hóa:** Giả lập trên Backend bé từ 41.500 EXP (cấp 24, hình 9) hoàn thành việc 5 sao lên 42.000 EXP $\rightarrow$ cấp 25, hình 10, Server tự chuyển `stage` từ `adult` sang `ultimate`, render ảnh thú cưng dạng Thần thoại mới toàn màn hình cho ESP32 hiển thị.
 4. **Test request động:** Thêm hotspot có `api`/`method`/`body` mới hợp lệ trên backend, không sửa bảng ánh xạ trong firmware/emulator; client phải gửi đúng request và hiển thị screen JSON trả về.
 5. **Test chuyển ngày:** Từ ngày đang xem, nhấn NGÀY MAI rồi HÔM QUA phải về đúng ngày cũ; refresh dùng `screen_url`, không tự về hôm nay.
 6. **Test POST:** Hoàn thành việc phải nhận screen TASK đã cập nhật trực tiếp từ POST; interact nhận screen MAIN. Không cần thêm GET theo suy luận phía client; gửi lại task không thưởng trùng.
@@ -243,7 +247,7 @@ ID trẻ `1`, task `101` và ngày trong bảng chỉ là ví dụ. Backend xu�
 
 * Phục vụ trang `/emulator` trên cùng backend; nhập Device API key thủ công, không nhúng khóa vào HTML, không lưu localStorage/cookie. Key chỉ ở bộ nhớ trang và được xóa khi ngắt hoặc tải lại.
 * Hiển thị JPEG thật trên canvas 480×320, quy đổi tọa độ click/touch theo kích thước CSS để dùng được trên máy tính và điện thoại.
-* Dùng đúng hợp đồng `api`/`method`/`body` và `screen_url` như ESP32, không có bảng ánh xạ action. Có tick xanh tạm cho ô việc, chặn thao tác khi pending và hiển thị lỗi rõ ràng.
+* Dùng đúng hợp đồng `api`/`method`/`body` và `screen_url` như ESP32, không có bảng ánh xạ action. Tự làm mới giống firmware: mặc định 5 phút, theo `refresh_after_ms` nếu server gửi (giới hạn 3 giây–5 phút), bỏ qua tải ảnh khi `image_url` không đổi, chờ ít nhất 10 giây sau request lỗi; ngắt kết nối thì dừng hẹn giờ. Có tick xanh tạm cho ô việc, chặn thao tác khi pending và hiển thị lỗi rõ ràng.
 * Có bật/tắt viền hotspots, Trang chủ, Tải lại, Ngắt, log tọa độ HIT/MISS, method/API, HTTP status/thời gian phản hồi và JSON gần nhất.
 * Đây là client gọi **API thật**, các thao tác thay đổi dữ liệu gia đình hiện tại; dùng database thử riêng khi cần cô lập. Không mô phỏng SPI, calibration vật lý, buzzer hay captive portal.
 * Xác minh backend/emulator bằng `npm run check` và `npm test` trong thư mục `server`; sau sửa firmware, build bằng `platformio run -d esp32` cho môi trường `esp32-035`. Kiểm tra độ trễ touch và phần cứng vẫn cần ESP32 thật.
