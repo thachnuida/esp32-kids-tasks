@@ -2,7 +2,8 @@
 Drawn on a 40x40 logical grid, upscaled x2 -> 80x80 RGBA (transparent bg).
 
 Usage: python gen_leopard.py [out_dir] [preview.png]   (out_dir defaults to this folder)
-Writes animal_lv{NN}_{state}.png for every state, plus animal_lv{NN}.png (= normal).
+Writes animal_lv{NN}_{state}.png for every state, animation frames animal_lv{NN}_{state}_f1/_f2.png,
+plus animal_lv{NN}.png (= normal).
 """
 import math, os, sys
 from PIL import Image
@@ -16,6 +17,9 @@ BOTTOM = 35     # last row of paws
 STATES = ["normal", "happy", "ecstatic", "bored", "sad", "hungry", "starving", "sick", "sleep",
           "eating", "playing", "healing"]
 LYING = {"sick", "starving", "sleep"}
+# Animation frames per state: 0 = base pose, 1 = breathe in (body up one art pixel, stars
+# twinkle), 2 = blink. Frame 0 keeps the plain file name; others get a _f<N> suffix.
+ANIMATION_FRAMES = (0, 1, 2)
 
 
 def lerp(a, b, t):
@@ -198,7 +202,7 @@ def draw_z(cv, x, y, big):
 
 
 # ------------------------------------------------------------------ render
-def render(lv, state="normal"):
+def render(lv, state="normal", frame=0):
     sp = level_spec(lv)
     s = sp["s"]
     T = dict(THEMES[sp["theme"]])
@@ -424,6 +428,8 @@ def render(lv, state="normal"):
     tall = s < 0.35
     eye_style = {"happy": "joy", "ecstatic": "joy", "eating": "joy", "healing": "joy",
                  "sleep": "closed", "bored": "half", "sick": "half", "starving": "dizzy"}.get(state, "open")
+    if frame == 2 and eye_style == "open":   # animation frame 2: blink
+        eye_style = "closed"
     for sg in (-1, 1):
         x_in, x_out = CX + sg * ed, CX + sg * (ed + 1)
         if eye_style == "open":
@@ -569,7 +575,8 @@ def render(lv, state="normal"):
     stars = [(5, 12), (34, 10), (3, 22), (36, 24), (7, 31), (33, 32)]
     sc = {"adult": GOLD, "snow": (150, 230, 255), "gold": GOLD, "cosmic": (255, 200, 255)}.get(sp["theme"], GOLD)
     for (x, y) in stars[:sp["sparkles"]]:
-        for dx, dy in ((0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)):
+        # animation frame 1: stars twinkle down to a single dot
+        for dx, dy in ((0, 0),) if frame == 1 else ((0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)):
             if cv.get(x + dx, y + dy) is None or cv.get(x + dx, y + dy)[3] < 255:
                 cv.set(x + dx, y + dy, WHITE if (dx, dy) == (0, 0) else sc)
     if lv == 20:
@@ -602,6 +609,8 @@ def render(lv, state="normal"):
         for (x, y) in [(2, 9), (33, 6), (0, 22), (35, 19)]:
             draw_heart(cv, x, y)
         cv.shift_up(3)
+    if frame == 1:   # breathe in
+        cv.shift_up(1)
 
     # -------- ground shadow (after jump shift so it stays on the floor)
     sw = (blk + 4) if lie else (bk + 3 if state != "ecstatic" else bk)
@@ -620,6 +629,8 @@ def main():
             im = render(lv, st)
             im.save(os.path.join(out_dir, f"animal_lv{lv:02d}_{st}.png"))
             grid[lv, st] = im
+            for frame in ANIMATION_FRAMES[1:]:   # extra frames for the device animation
+                render(lv, st, frame).save(os.path.join(out_dir, f"animal_lv{lv:02d}_{st}_f{frame}.png"))
             if st == "normal":
                 im.save(os.path.join(out_dir, f"animal_lv{lv:02d}.png"))
     if len(sys.argv) > 2:   # preview: rows = sample levels, cols = states

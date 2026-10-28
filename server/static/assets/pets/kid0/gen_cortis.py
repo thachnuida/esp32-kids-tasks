@@ -2,7 +2,8 @@
 Same style/grid as kid1/gen_leopard.py and reuses its canvas + prop helpers.
 
 Usage: python gen_cortis.py [out_dir] [preview.png]   (out_dir defaults to this folder)
-Writes animal_lv{NN}_{state}.png for every state, plus animal_lv{NN}.png (= normal).
+Writes animal_lv{NN}_{state}.png for every state, animation frames animal_lv{NN}_{state}_f1/_f2.png,
+plus animal_lv{NN}.png (= normal).
 """
 import math, os, sys
 from PIL import Image
@@ -10,6 +11,7 @@ from PIL import Image
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "kid1"))
 import gen_leopard as base  # noqa: E402
 from gen_leopard import (Canvas, ellipse_mask, capsule_mask, lerp, mix, G, CX, BOTTOM, STATES, LYING,  # noqa: E402
+                         ANIMATION_FRAMES,
                          GOLD, GOLD_D, CYAN, WHITE, DARK, TEAR, BLUSH, TONGUE)
 
 INK = (26, 24, 30)              # embroidered eyes / mouth
@@ -43,7 +45,7 @@ def h01(x, y):
     return (v & 0xFFFF) / 65535.0
 
 
-def render(lv, state="normal"):
+def render(lv, state="normal", frame=0):
     sp = level_spec(lv)
     s = sp["s"]
     T = dict(THEMES[sp["theme"]])
@@ -156,6 +158,8 @@ def render(lv, state="normal"):
 
     eye_style = {"happy": "joy", "ecstatic": "joy", "eating": "joy", "healing": "joy",
                  "sleep": "closed", "bored": "half", "sick": "half", "starving": "dizzy"}.get(state, "open")
+    if frame == 2 and eye_style == "open":   # animation frame 2: blink
+        eye_style = "closed"
     eye_col = sp["eye"]
     for sg, x0 in eyes.items():
         xs = range(x0, x0 + ew)
@@ -310,7 +314,8 @@ def render(lv, state="normal"):
     stars = [(5, 12), (34, 10), (3, 22), (36, 24), (7, 31), (33, 32)]
     sc = {"mint": GOLD, "ice": (150, 230, 255), "gold": GOLD, "cosmic": (255, 200, 255)}.get(sp["theme"], GOLD)
     for (x, y) in stars[:sp["sparkles"]]:
-        for dx, dy in ((0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)):
+        # animation frame 1: stars twinkle down to a single dot
+        for dx, dy in ((0, 0),) if frame == 1 else ((0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)):
             if cv.get(x + dx, y + dy) is None or cv.get(x + dx, y + dy)[3] < 255:
                 cv.set(x + dx, y + dy, WHITE if (dx, dy) == (0, 0) else sc)
     if lv == 20:
@@ -342,6 +347,8 @@ def render(lv, state="normal"):
         for (x, y) in [(2, 9), (33, 6), (0, 22), (35, 19)]:
             base.draw_heart(cv, x, y)
         cv.shift_up(3)
+    if frame == 1:   # breathe in
+        cv.shift_up(1)
 
     # -------- ground shadow
     sw = int(rx * (0.75 if state == "ecstatic" else 1.0)) + 1
@@ -360,6 +367,8 @@ def main():
             im = render(lv, st)
             im.save(os.path.join(out_dir, f"animal_lv{lv:02d}_{st}.png"))
             grid[lv, st] = im
+            for frame in ANIMATION_FRAMES[1:]:   # extra frames for the device animation
+                render(lv, st, frame).save(os.path.join(out_dir, f"animal_lv{lv:02d}_{st}_f{frame}.png"))
             if st == "normal":
                 im.save(os.path.join(out_dir, f"animal_lv{lv:02d}.png"))
     if len(sys.argv) > 2:
