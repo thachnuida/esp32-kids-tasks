@@ -87,12 +87,18 @@ Hệ thống hoạt động theo mô hình **Server-Driven UI (Thin Client)**. B
 
 ### 2. UI Generator Engine (Render Ảnh & Hotspots)
 
-Xây dựng module vẽ giao diện khung hình $480 \times 320$ px và xuất ra file JPEG kèm JSON Hotspots. Triển khai hiện tại dùng Node.js `Sharp` để rasterize SVG, ghép PNG local và nén JPEG; không yêu cầu client vẽ lại giao diện.
+Xây dựng module vẽ giao diện khung hình $480 \times 320$ px và xuất ra file JPEG (chất lượng 80) kèm JSON Hotspots. Triển khai hiện tại dùng Node.js `Sharp` để rasterize SVG, ghép PNG local và nén JPEG; không yêu cầu client vẽ lại giao diện.
 
 * **Màn hình chính (Split-Screen 2 Bé):**
 * Kích thước: $480 \times 320$ px.
 * Chia đôi màn hình: Nửa trái (Bé 1), Nửa phải (Bé 2).
 * Hiển thị: Thanh trạng thái TopBar, Ảnh thú cưng/Phòng ngủ, 3 thanh chỉ số (Tim, Năng lượng/No, Sức khỏe), số Vàng và 8 Nút cảm ứng dưới đáy (`ĂN`, `CHƠI`, `Y TẾ`, `VIỆC` cho mỗi bé).
+
+
+* **Phong cảnh sau thú cưng (`src/scene.js`):** Mỗi nửa màn hình chính có khung cảnh pixel art 216×124 px tại `x = 12 + 240 × slot`, `y = 66` (vẽ ở nửa độ phân giải rồi phóng ×2), nằm giữa dòng cấp độ và các thanh chỉ số. Bé trái (Cortis) là đồng cỏ hoa, bé phải (báo) là thảo nguyên có cây keo.
+* Theo giờ Việt Nam: bầu trời đổi màu theo 6 khoảng (đêm, rạng sáng 05:00, ngày 07:00, chiều 16:00, hoàng hôn 17:30, tối 19:00, đêm 21:00); mặt trời (06:00–18:30) và trăng khuyết đi theo cung trời; cảnh tối dần về đêm, có sao.
+* Ngẫu nhiên có seed: thời tiết theo ngày, chung cho cả nhà (nắng 55%, nhiều mây 25%, mưa 13%, cầu vồng 7%); bố cục đồi, mây, hoa, cỏ cố định trong ngày, mây trôi dần; mỗi 10 phút đổi "khách ghé thăm" (chim, bướm ban ngày; đom đóm buổi tối; sao băng ban đêm).
+* Mọi yếu tố thời gian làm tròn theo khung 10 phút, nên ảnh chỉ đổi tối đa mỗi 10 phút và thiết bị bỏ qua tải được khi không đổi. Ảnh toàn màn hình tự hạ chất lượng JPEG (80 → 74 → 68 → 60 → 50) để không vượt 47 KB; khung animation cũng hạ chất lượng để vừa 40 KB.
 
 
 * **Màn hình Công việc (Task Screen cho 1 Bé):**
@@ -136,6 +142,7 @@ Xây dựng module vẽ giao diện khung hình $480 \times 320$ px và xuất r
 **Quy tắc hợp đồng JSON:**
 * GET và POST thành công đều trả `screen_type`, `image_url`, `screen_url`, `hotspots` ở cấp cao nhất. Client hiển thị ngay phản hồi, không tự suy luận màn hình hoặc gọi thêm API theo tên action.
 * `refresh_after_ms` (tùy chọn, số nguyên ms): backend yêu cầu lần tự làm mới kế tiếp sớm hơn mặc định, hiện dùng 8000 cho màn hình phản ứng. Firmware giới hạn trong 3 giây–5 phút; thiếu trường này thì dùng mặc định 5 phút.
+* `animations` (tùy chọn, màn hình chính): tối đa 2 mục `{ id, x, y, w, h, interval_ms, frames: [url, ...] }`, tối đa 4 khung. Mỗi khung là JPEG `w×h` (hiện 120×128 tại `x = 60 + 240 × slot`, `y = 64`) đã ghép sẵn nền, sprite và bong bóng lời thoại; khung 0 trùng vùng tương ứng trong `image_url`. URL khung tuyệt đối như `image_url` và đặt tên theo hash nội dung. Khung trùng khung trước (ví dụ trạng thái mắt ^^ không có khung chớp mắt) bị bỏ. Tổng dung lượng khung ≤ 40 KB (`ANIMATION_BYTES_LIMIT`); vượt thì con vật đó không có animation. Mục không hợp lệ bị bỏ qua, không làm hỏng màn hình.
 * `screen_url` là đường dẫn GET để làm mới màn hình hiện tại; backend trả đủ trẻ/ngày trong URL khi cần. URL khởi động mặc định là `/api/v1/screen/main`.
 * `api` phải là đường dẫn tương đối bắt đầu bằng `/api/v1/` trên server đã cấu hình; client không thực thi URL ngoài hoặc đường dẫn vượt phạm vi này.
 * `method` bắt buộc là `GET` hoặc `POST`. GET không có `body`; POST có `body` là JSON object và gửi `Content-Type: application/json`.
@@ -193,6 +200,7 @@ static/assets/pets/{pet_type}/{stage}_{state}.png
 
 * **Lấy dữ liệu:** Gửi HTTP GET tới `server_url + "/api/v1/screen/main"` khi khởi động. Các lần tự làm mới dùng `server_url + screen_url` do backend trả về.
 * **Tải & Render ảnh:** Lấy `image_url` từ JSON, dùng `HTTPClient` tải JPEG, giải mã bằng `TJpgDec` và đẩy ra màn hình bằng `TFT_eSPI` trong triển khai hiện tại. API key chỉ gửi trong request API, không gửi kèm URL ảnh.
+* **Animation thú cưng:** Cấp phát sẵn vùng nhớ khung 40 KB lúc khởi động (cùng 2 bộ đệm JPEG 48 KB), không cấp phát lại khi chạy. Tác vụ mạng tải các khung vào vùng này ngay sau ảnh màn hình, chỉ trong lúc request đang xử lý; lỗi tải khung chỉ tắt animation. Vòng lặp chính vẽ khung kế tiếp bằng `TJpgDec.drawJpg(x, y, ...)` theo `interval_ms`, tạm dừng khi đang có request, highlight, thông báo/lỗi hoặc mất Wi-Fi; vẽ lại toàn màn hình thì quay về khung 0. Bỏ qua tải ảnh khi `image_url` không đổi chỉ áp dụng khi các khung hiện có còn hợp lệ.
 * **Lưu Hotspots:** Parse và lưu tối đa 12 vùng trong RAM, gồm tọa độ, `api`, `method`, `body` và metadata phản hồi cục bộ.
 * **Phản hồi cảm ứng cục bộ (không chờ API):**
 * Khi bé chạm cảm ứng tại tọa độ $(X, Y)$:
@@ -247,7 +255,7 @@ ID trẻ `1`, task `101` và ngày trong bảng chỉ là ví dụ. Backend xu�
 
 * Phục vụ trang `/emulator` trên cùng backend; nhập Device API key thủ công, không nhúng khóa vào HTML, không lưu localStorage/cookie. Key chỉ ở bộ nhớ trang và được xóa khi ngắt hoặc tải lại.
 * Hiển thị JPEG thật trên canvas 480×320, quy đổi tọa độ click/touch theo kích thước CSS để dùng được trên máy tính và điện thoại.
-* Dùng đúng hợp đồng `api`/`method`/`body` và `screen_url` như ESP32, không có bảng ánh xạ action. Tự làm mới giống firmware: mặc định 5 phút, theo `refresh_after_ms` nếu server gửi (giới hạn 3 giây–5 phút), bỏ qua tải ảnh khi `image_url` không đổi, chờ ít nhất 10 giây sau request lỗi; ngắt kết nối thì dừng hẹn giờ. Có tick xanh tạm cho ô việc, chặn thao tác khi pending và hiển thị lỗi rõ ràng.
+* Dùng đúng hợp đồng `api`/`method`/`body` và `screen_url` như ESP32, không có bảng ánh xạ action. Chạy animation thú cưng từ `animations` như firmware (tạm dừng khi đang chờ request; khung lỗi chỉ tắt animation). Tự làm mới giống firmware: mặc định 5 phút, theo `refresh_after_ms` nếu server gửi (giới hạn 3 giây–5 phút), bỏ qua tải ảnh khi `image_url` không đổi, chờ ít nhất 10 giây sau request lỗi; ngắt kết nối thì dừng hẹn giờ. Có tick xanh tạm cho ô việc, chặn thao tác khi pending và hiển thị lỗi rõ ràng.
 * Có bật/tắt viền hotspots, Trang chủ, Tải lại, Ngắt, log tọa độ HIT/MISS, method/API, HTTP status/thời gian phản hồi và JSON gần nhất.
 * Đây là client gọi **API thật**, các thao tác thay đổi dữ liệu gia đình hiện tại; dùng database thử riêng khi cần cô lập. Không mô phỏng SPI, calibration vật lý, buzzer hay captive portal.
 * Xác minh backend/emulator bằng `npm run check` và `npm test` trong thư mục `server`; sau sửa firmware, build bằng `platformio run -d esp32` cho môi trường `esp32-035`. Kiểm tra độ trễ touch và phần cứng vẫn cần ESP32 thật.

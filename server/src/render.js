@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import sharp from 'sharp';
 import { pickPetQuote } from './pet-quotes.js';
 import { animalForm } from './progression.js';
+import { renderScene, sceneRect } from './scene.js';
 
 const serverDirectory = fileURLToPath(new URL('../', import.meta.url));
 const renderDirectory = join(serverDirectory, 'static', 'renders');
@@ -100,6 +101,17 @@ const PET_STATE_RULES = [
 export const REACTION_STATES = { FEED: 'eating', PLAY: 'playing', HEAL: 'healing' };
 // How long a reaction (eating/playing/healing) stays before the device refreshes.
 export const REACTION_DISPLAY_MS = 8000;
+export const JPEG_QUALITY = 80;
+// The firmware's JPEG buffer is 48 KB; busy scenes drop quality until the screen fits.
+export const JPEG_MAX_BYTES = 47 * 1024;
+const FALLBACK_QUALITIES = [JPEG_QUALITY, 74, 68, 60, 50];
+// Pet animation: the device redraws each pet's region with these frame JPEGs in turn.
+export const ANIMATION_INTERVAL_MS = 1000;
+// Must fit the firmware's preallocated frame arena (kFrameArenaBytes in esp32/src/main.cpp).
+export const ANIMATION_BYTES_LIMIT = 40 * 1024;
+const ANIMATION_FRAMES = 3;
+// Region each frame covers: the speech-bubble gap plus the 120x120 sprite, per screen half.
+const petRegion = index => ({ x: index * 240 + 60, y: 64, w: 120, h: 128 });
 
 function isNightInVietnam(now) {
   const local = new Date(now.getTime() + 7 * 60 * 60 * 1000);
@@ -136,12 +148,24 @@ export function animalSpriteUrl(slot, level, state) {
   return `/static/${relative(join(serverDirectory, 'static'), path).split(sep).join('/')}`;
 }
 
-async function petSpritePath(slot, pet, state) {
+/**
+ * Sprite files for each animation frame of a pet: [base, base_f1, base_f2], keeping only frames
+ * that exist. The legacy bonba sprites have a single frame.
+ */
+async function petSpriteFrames(slot, pet, state) {
   const animal = get_animal_sprite(slot, pet.level, state);
-  if (animal) return animal;
+  if (animal) {
+    const frames = [animal];
+    for (let frame = 1; frame < ANIMATION_FRAMES; frame++) {
+      const path = animal.replace(/\.png$/, `_f${frame}.png`);
+      if (!existsSync(path)) break;
+      frames.push(path);
+    }
+    return frames;
+  }
   const legacyState = ['sleep', 'sick', 'starving'].includes(state) ? 'sleep'
     : ['sad', 'bored', 'hungry'].includes(state) ? 'sad' : 'happy';
-  return get_pet_sprite(pet.stage, legacyState);
+  return [await get_pet_sprite(pet.stage, legacyState)];
 }
 
 // Speech bubble in the gap between the level line and the pet's head, tail pointing down.
@@ -230,8 +254,8 @@ export async function renderMainScreen(children, selectedDate, { reaction, now =
     && REACTION_STATES[reaction.action]);
   const states = visible.map(child => (reaction && reaction.childId === child.id
     && REACTION_STATES[reaction.action]) || petState(child.pet, now));
-  const spritePaths = await Promise.all(visible.map((child, index) =>
-    petSpritePath(index, child.pet, states[index])));
+  const spriteFrames = await Promise.all(visible.map((child, index) =>
+    petSpriteFrames(index, child.pet, states[index])));
   const kidContentBoxes = [
     // Kid 1
     {
@@ -301,15 +325,51 @@ export async function renderMainScreen(children, selectedDate, { reaction, now =
     ${content || '<text x="240" y="165" text-anchor="middle">Chưa có hồ sơ trẻ</text>'}
   </svg>`;
   // 80x80 pixel art scaled x1.5 (one 2px art pixel -> 3px), centred in each half between level text and meters.
-  const sprites = spritePaths.map((input, index) => ({
-    input, left: index * 240 + 60, top: 70, width: 120, height: 120,
-  }));
   // Bubbles go on a separate layer above the sprites so props at the top of a sprite never hide them.
   const bubbles = visible.map((child, index) =>
     speechBubble(index * 240 + 120, pickPetQuote(states[index], child.id, now))).join('');
   const overlay = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">${bubbles}</svg>`;
-  const image = await writeJpeg(svg, sprites, overlay);
-  return { image, hotspots, screen_url: '/api/v1/screen/main',
+
+  // Scenery behind each pet (time of day + seeded randomness), then the pets once per animation
+  // frame (pets without that frame keep frame 0).
+  const scenes = await Promise.all(visible.map(async (child, index) => ({
+    input: await renderScene(index, now), left: sceneRect(index).x, top: sceneRect(index).y,
+  })));
+  const base = await sharp(Buffer.from(svg)).resize(width, height).composite(scenes).png().toBuffer();
+  const frameCount = Math.max(1, ...spriteFrames.map(frames => frames.length));
+  const screens = [];
+  for (let frame = 0; frame < frameCount; frame++) {
+    screens.push(await composeScreen(base, spriteFrames.map((frames, index) => ({
+      input: frames[frame] ?? frames[0], left: index * 240 + 60, top: 70, width: 120, height: 120,
+    })), overlay));
+  }
+  const image = await saveJpeg(await jpegWithin(JPEG_MAX_BYTES, quality => sharp(screens[0]).jpeg({ quality })));
+
+  // Each animated pet gets its region cut from every frame, as small JPEGs the device draws in turn.
+  const animations = [];
+  let animationBytes = 0;
+  for (const [index, child] of visible.entries()) {
+    if (spriteFrames[index].length < 2) continue;
+    const region = petRegion(index);
+    let crops;
+    let bytes = Infinity;
+    // Lower the quality until this pet's frames fit what is left of the device's frame arena.
+    for (const quality of FALLBACK_QUALITIES) {
+      crops = (await Promise.all(screens.slice(0, spriteFrames[index].length).map(screen =>
+        sharp(screen).extract({ left: region.x, top: region.y, width: region.w, height: region.h })
+          .jpeg({ quality }).toBuffer())))
+        // Drop frames identical to the previous one (e.g. no blink for ^^ eyes); the cycle wraps to frame 0.
+        .filter((crop, frame, all) => frame === 0 || !crop.equals(all[frame - 1]));
+      if (crops.length > 2 && crops.at(-1).equals(crops[0])) crops.pop();
+      bytes = crops.reduce((sum, crop) => sum + crop.length, 0);
+      if (animationBytes + bytes <= ANIMATION_BYTES_LIMIT) break;
+    }
+    if (crops.length < 2 || animationBytes + bytes > ANIMATION_BYTES_LIMIT) continue;   // static pet
+    animationBytes += bytes;
+    animations.push({ id: `PET_${child.id}`, ...region, interval_ms: ANIMATION_INTERVAL_MS,
+      frames: await Promise.all(crops.map(saveJpeg)) });
+  }
+  return { image, hotspots, screen_url: '/api/v1/screen/main', animations,
     ...(reactionShown ? { refresh_after_ms: REACTION_DISPLAY_MS } : {}) };
 
 }
@@ -377,21 +437,36 @@ export async function renderTaskScreen(child, tasks, selectedDate) {
     screen_url: `/api/v1/screen/tasks?child=${child.id}&date=${selectedDate}` };
 }
 
-async function writeJpeg(svg, sprites = [], overlaySvg) {
-  await mkdir(renderDirectory, { recursive: true });
-  let pipeline = sharp(Buffer.from(svg)).resize(width, height);
-  if (sprites.length) {
-    const composites = await Promise.all(sprites.map(async sprite => ({
-      input: sprite.width && sprite.height
-        ? await sharp(await readFile(sprite.input))
-          .resize(sprite.width, sprite.height, { kernel: 'nearest' }).png().toBuffer()
-        : await readFile(sprite.input),
-      left: sprite.left, top: sprite.top,
-    })));
-    if (overlaySvg) composites.push({ input: Buffer.from(overlaySvg), left: 0, top: 0 });
-    pipeline = pipeline.composite(composites);
+/** Encode at the normal quality, stepping down until the JPEG is at most `maxBytes`. */
+async function jpegWithin(maxBytes, encode) {
+  let buffer;
+  for (const quality of FALLBACK_QUALITIES) {
+    buffer = await encode(quality).toBuffer();
+    if (buffer.length <= maxBytes) break;
   }
-  const buffer = await pipeline.jpeg({ quality: 88 }).toBuffer();
+  return buffer;
+}
+
+/** Composite sprites (scaled with nearest neighbour) and an SVG overlay onto a base image. */
+async function composeScreen(base, sprites, overlaySvg) {
+  const composites = await Promise.all(sprites.map(async sprite => ({
+    input: sprite.width && sprite.height
+      ? await sharp(await readFile(sprite.input))
+        .resize(sprite.width, sprite.height, { kernel: 'nearest' }).png().toBuffer()
+      : await readFile(sprite.input),
+    left: sprite.left, top: sprite.top,
+  })));
+  if (overlaySvg) composites.push({ input: Buffer.from(overlaySvg), left: 0, top: 0 });
+  return sharp(base).composite(composites).png({ compressionLevel: 0 }).toBuffer();
+}
+
+async function writeJpeg(svg) {
+  return saveJpeg(await sharp(Buffer.from(svg)).resize(width, height).jpeg({ quality: JPEG_QUALITY }).toBuffer());
+}
+
+/** Store a JPEG under a content-hash name, so identical content reuses the same URL. */
+async function saveJpeg(buffer) {
+  await mkdir(renderDirectory, { recursive: true });
   const digest = createHash('sha256').update(buffer).digest('hex').slice(0, 20);
   const filename = `screen_${digest}.jpg`;
   const destination = join(renderDirectory, filename);

@@ -24,9 +24,11 @@ function fixture() {
       api: '/api/v1/action/complete-task', method: 'POST', body: { task_id: 101 },
       x1: 10, y1: 77, x2: 235, y2: 115 }],
   };
+  const draws = [];
   const paint = {
     fillRect: (...args) => paints.push(args),
-    drawImage() {}, fillText() {}, strokeRect() {},
+    drawImage: (image, ...args) => draws.push({ src: image.src, args }),
+    fillText() {}, strokeRect() {},
   };
   const element = selector => {
     if (!elements.has(selector)) elements.set(selector, {
@@ -52,7 +54,14 @@ function fixture() {
     Image: class {
       naturalWidth = 480;
       naturalHeight = 320;
-      set src(value) { if (value) { imageLoads++; queueMicrotask(() => this.onload()); } }
+      get src() { return this.path; }
+      set src(value) {
+        this.path = value;
+        // Frame JPEGs in the tests are named frame_<w>x<h>_<n>.jpg.
+        const size = /frame_(\d+)x(\d+)_/.exec(value ?? '');
+        if (size) { this.naturalWidth = Number(size[1]); this.naturalHeight = Number(size[2]); }
+        if (value) { imageLoads++; queueMicrotask(() => this.onload()); }
+      }
     },
     fetch: async (path, options) => {
       requests.push({ path, options });
@@ -83,9 +92,15 @@ function fixture() {
     timer.callback();
     await settle();
   };
+  const fireTimer = async delay => {
+    const [id, timer] = [...timers.entries()].find(([, item]) => item.delay === delay);
+    timers.delete(id);
+    timer.callback();
+    await settle();
+  };
   return {
-    element, requests, paints, mainScreen, taskScreen, connect, dispatch, touch, settle,
-    setHandler: value => { handler = value; }, refreshTimers, fireRefresh,
+    element, requests, paints, draws, mainScreen, taskScreen, connect, dispatch, touch, settle,
+    setHandler: value => { handler = value; }, refreshTimers, fireRefresh, fireTimer,
     imageLoads: () => imageLoads,
   };
 }
@@ -176,6 +191,40 @@ test('emulator auto-refreshes like the ESP32: 5 min default, server delay, skip 
   await f.fireRefresh();
   assert.match(f.element('#status').textContent, /boom/);
   assert.ok(f.refreshTimers().every(timer => timer.delay >= 10000));
+
+  f.dispatch('#disconnect', 'click');
+  assert.equal(f.refreshTimers().length, 0);
+});
+
+test('emulator animates pet regions with server frames and pauses while a request is pending', async () => {
+  const f = fixture();
+  const frames = [0, 1, 2].map(n => `http://192.168.1.5:3000/static/renders/frame_120x128_${n}.jpg`);
+  f.mainScreen.animations = [
+    { id: 'PET_1', x: 60, y: 64, w: 120, h: 128, interval_ms: 1000, frames },
+    { id: 'BAD', x: 470, y: 64, w: 120, h: 128, interval_ms: 1000, frames },
+  ];
+  await f.connect();
+  assert.match(f.element('#log').textContent, /Ignored invalid animation/);
+  assert.match(f.element('#log').textContent, /Animation frames ready: 3/);
+  assert.deepEqual(f.refreshTimers().map(timer => timer.delay).sort((a, b) => a - b), [1000, 300000]);
+
+  f.draws.length = 0;
+  await f.fireTimer(1000);
+  assert.deepEqual(f.draws.at(-1), { src: '/static/renders/frame_120x128_1.jpg', args: [60, 64, 120, 128] });
+  await f.fireTimer(1000);
+  assert.equal(f.draws.at(-1).src, '/static/renders/frame_120x128_2.jpg');
+  await f.fireTimer(1000);
+  assert.equal(f.draws.at(-1).src, '/static/renders/screen_abcd.jpg', 'back to frame 0 = full image');
+
+  // While a request is pending the animation does not advance.
+  let release;
+  f.setHandler(() => new Promise(resolve => { release = () => resolve({ status: 200, body: f.mainScreen }); }));
+  f.dispatch('#refresh', 'click');
+  const before = f.draws.length;
+  await f.fireTimer(1000);
+  assert.equal(f.draws.length, before);
+  release();
+  await f.settle();
 
   f.dispatch('#disconnect', 'click');
   assert.equal(f.refreshTimers().length, 0);

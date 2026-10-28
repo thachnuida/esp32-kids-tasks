@@ -165,6 +165,10 @@ export function createApp({ store, parentPassword, deviceApiKey, cookieSecure = 
       screen_url: rendered.screen_url,
       // Short-lived screens (pet reactions) ask the device to refresh sooner than usual.
       ...(rendered.refresh_after_ms ? { refresh_after_ms: rendered.refresh_after_ms } : {}),
+      // Pet animation frames, drawn by the device over image_url (frame 0 is already in it).
+      ...(rendered.animations?.length ? { animations: rendered.animations.map(animation => ({
+        ...animation, frames: animation.frames.map(frame => `${imageBaseUrl(req)}${frame}`),
+      })) } : {}),
       ...data,
     });
   };

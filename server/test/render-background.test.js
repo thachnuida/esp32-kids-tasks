@@ -16,7 +16,8 @@ test('main screen uses local background while retaining dynamic content and API 
   assert.equal(metadata.height, 320);
   assert.equal(metadata.format, 'jpeg');
 
-  const region = { left: 5, top: 80, width: 40, height: 40 };
+  // The wooden divider between the halves: no scenery, sprite or bubble is drawn there.
+  const region = { left: 230, top: 80, width: 20, height: 100 };
   const expected = await sharp(fileURLToPath(new URL('../static/assets/screens/main.jpg', import.meta.url)))
     .resize(480, 320, { fit: 'fill' }).extract(region).removeAlpha().raw().toBuffer();
   const actual = await sharp(output).extract(region).removeAlpha().raw().toBuffer();
@@ -73,4 +74,57 @@ test('pet speech lines: 100-200 lines, at most 5 words, stable for 10 minutes', 
   const morning = new Set(Array.from({ length: 300 }, (_, i) =>
     pickPetQuote('normal', i, new Date('2026-10-27T01:00:00Z'))));
   assert.ok([...morning].some(line => TIME_GREETINGS[0].quotes.includes(line)), 'morning greetings appear');
+});
+
+test('main screen ships pet animation frames that fit the device buffers', async () => {
+  const { renderMainScreen, ANIMATION_BYTES_LIMIT } = await import('../src/render.js');
+  const kids = [
+    { id: 1, name: 'An', balance: 1, pet: { level: 50, exp: 171500, heart: 95, energy: 95, health: 95, gold: 1 } },
+    { id: 2, name: 'Bin', balance: 1, pet: { level: 49, exp: 168000, heart: 95, energy: 95, health: 95, gold: 1 } },
+  ];
+  const rendered = await renderMainScreen(kids, '2026-10-27', { now: new Date('2026-10-27T03:00:00Z') });
+  const file = url => fileURLToPath(new URL(`..${url}`, import.meta.url));
+  const { statSync } = await import('node:fs');
+  assert.ok(statSync(file(rendered.image)).size <= 49152, 'full screen fits the 48 KB JPEG buffer');
+  // Ecstatic pets have ^^ eyes: no blink frame, so base + breathe.
+  assert.deepEqual(rendered.animations.map(item => [item.x, item.y, item.w, item.h, item.frames.length]),
+    [[60, 64, 120, 128, 2], [300, 64, 120, 128, 2]]);
+  let bytes = 0;
+  for (const frame of rendered.animations.flatMap(item => item.frames)) {
+    const metadata = await sharp(file(frame)).metadata();
+    assert.deepEqual([metadata.format, metadata.width, metadata.height], ['jpeg', 120, 128]);
+    bytes += statSync(file(frame)).size;
+  }
+  assert.ok(bytes <= ANIMATION_BYTES_LIMIT, `${bytes} frame bytes`);
+  assert.equal(new Set(rendered.animations[0].frames).size, 2, 'no duplicate frames are sent');
+  const open = await renderMainScreen([{ ...kids[0], pet: { ...kids[0].pet, heart: 57 } }], '2026-10-27',
+    { now: new Date('2026-10-27T03:00:00Z') });
+  assert.equal(open.animations[0].frames.length, 3, 'open eyes: base, breathe, blink');
+});
+
+test('pet scenery follows Vietnam time, daily weather and 10-minute visitors', async () => {
+  const { renderScene, sceneWeather } = await import('../src/scene.js');
+  const brightness = async png => {
+    const { channels } = await sharp(png).stats();
+    return channels.slice(0, 3).reduce((sum, channel) => sum + channel.mean, 0) / 3;
+  };
+  const noon = new Date('2026-10-27T05:00:00Z');       // 12:00 Vietnam
+  const midnight = new Date('2026-10-27T17:00:00Z');   // 00:00 Vietnam
+  const scene = await renderScene(0, noon, { weather: 'sunny' });
+  const metadata = await sharp(scene).metadata();
+  assert.deepEqual([metadata.width, metadata.height], [216, 124]);
+  assert.ok(await brightness(scene) > await brightness(await renderScene(0, midnight, { weather: 'sunny' })) + 40,
+    'night is much darker than noon');
+
+  assert.ok(['sunny', 'cloudy', 'rainy', 'rainbow'].includes(sceneWeather('2026-10-27')));
+  assert.equal(sceneWeather('2026-10-27'), sceneWeather('2026-10-27'), 'one weather per day');
+  const days = new Set(Array.from({ length: 40 }, (_, day) =>
+    sceneWeather(new Date(Date.UTC(2026, 0, 1 + day)).toISOString().slice(0, 10))));
+  assert.ok(days.size >= 3, 'weather varies between days');
+
+  // Stable inside a 10-minute window (cacheable), different between windows and pets.
+  const same = await renderScene(0, new Date('2026-10-27T05:09:00Z'), { weather: 'sunny' });
+  assert.ok(scene.equals(same));
+  assert.ok(!scene.equals(await renderScene(0, new Date('2026-10-27T05:30:00Z'), { weather: 'sunny' })));
+  assert.ok(!scene.equals(await renderScene(1, noon, { weather: 'sunny' })), 'each pet has its own scenery');
 });

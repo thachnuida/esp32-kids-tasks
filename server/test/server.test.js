@@ -541,6 +541,9 @@ test('game interactions validate actions, charge game gold and render task hotsp
   assert.equal(fed.body.pet.energy, 70);
   assert.equal(fed.body.refresh_after_ms, 8000, 'reaction screen asks the device to refresh soon');
   assert.equal(fed.body.screen.refresh_after_ms, 8000);
+  assert.ok(fed.body.animations.length >= 1, 'pet animation frames are sent');
+  assert.ok(fed.body.animations[0].frames.every(frame => /^http:\/\/.+\/static\/renders\/screen_[a-f0-9]{20}\.jpg$/.test(frame)),
+    'frame URLs are absolute like image_url');
   const main = await f.request('/v1/screen/main', { device: true, auth: false });
   assert.equal(main.status, 200);
   assert.equal(main.body.refresh_after_ms, undefined, 'normal screens keep the device default');

@@ -26,6 +26,8 @@ struct ScreenJob {
 };
 
 std::vector<uint8_t> spareJpeg;
+// Animation frames, packed back to back. Sized once at boot; never reallocated.
+std::vector<uint8_t> frameArena;
 
 QueueHandle_t requests = nullptr;
 QueueHandle_t responses = nullptr;
@@ -46,6 +48,7 @@ bool valid_api_path(const String &path) {
 
 bool request_screen(const String &method, const String &path,
                     const String &body, ServerScreen &screen, String &error);
+bool download_frames(ServerScreen &screen);
 
 bool begin_http(HTTPClient &http, std::unique_ptr<WiFiClient> &client,
                 const String &url, String &apiKey, String &error,
@@ -148,6 +151,11 @@ void screen_worker(void *) {
     } else if (result->ok) {
       result->ok = screen_service_download_image(result->screen.imageUrl,
                                                  result->jpeg, error);
+      // Frames are optional: a failure only turns the animation off.
+      if (result->ok && !result->screen.animations.empty()) {
+        result->framesWritten = true;
+        result->framesReady = download_frames(result->screen);
+      }
     }
     if (!result->ok) result->error = error;
     delete job;
@@ -237,7 +245,102 @@ bool request_screen(const String &method, const String &path,
     }
     screen.hotspots.push_back(hotspot);
   }
-  if (screen.imageUrl.startsWith("/")) screen.imageUrl = base_url() + screen.imageUrl;
+  const String root = base_url();
+  if (screen.imageUrl.startsWith("/")) screen.imageUrl = root + screen.imageUrl;
+  // Animations are optional: invalid entries are dropped instead of failing the screen.
+  screen.animations.clear();
+  for (JsonObject item : document["animations"].as<JsonArray>()) {
+    if (screen.animations.size() >= kMaxScreenAnimations) break;
+    ScreenAnimation animation;
+    animation.x = item["x"] | 0;
+    animation.y = item["y"] | 0;
+    animation.w = item["w"] | 0;
+    animation.h = item["h"] | 0;
+    const uint32_t interval = item["interval_ms"] | 1000U;
+    animation.intervalMs = interval >= 200 && interval <= 60000 ? interval : 1000;
+    for (JsonVariant frame : item["frames"].as<JsonArray>()) {
+      if (!frame.is<const char *>() || animation.frameUrls.size() >= kMaxAnimationFrames) break;
+      String url = frame.as<String>();
+      if (url.startsWith("/")) url = root + url;
+      animation.frameUrls.push_back(url);
+    }
+    if (animation.w == 0 || animation.h == 0 || animation.x + animation.w > 480
+        || animation.y + animation.h > 320 || animation.frameUrls.size() < 2) {
+      Serial.println("[Screen] Ignored invalid animation");
+      continue;
+    }
+    screen.animations.push_back(animation);
+  }
+  return true;
+}
+
+// Stream a JPEG response body of `length` bytes into `buffer` and check its signature.
+bool stream_jpeg(HTTPClient &http, uint8_t *buffer, int length, String &error) {
+  WiFiClient *stream = http.getStreamPtr();
+  int received = 0;
+  uint32_t lastData = millis();
+  while (received < length && millis() - lastData < kHttpTimeoutMs) {
+    const int chunk = stream->readBytes(buffer + received,
+                                        min(length - received, 1024));
+    if (chunk > 0) {
+      received += chunk;
+      lastData = millis();
+    } else {
+      delay(1);
+    }
+  }
+  http.end();
+  if (received != length || buffer[0] != 0xff || buffer[1] != 0xd8) {
+    error = "Server không trả về ảnh JPEG hợp lệ";
+    return false;
+  }
+  return true;
+}
+
+// Download a JPEG into caller-owned memory without allocating.
+bool download_jpeg_into(const String &url, uint8_t *buffer, size_t capacity,
+                        size_t &length, String &error) {
+  String apiKey;
+  HTTPClient http;
+  std::unique_ptr<WiFiClient> client;
+  if (!begin_http(http, client, url, apiKey, error, false)) return false;
+  const int status = http.GET();
+  if (status < 200 || status >= 300) {
+    http.end();
+    error = String("Tải khung hình thất bại, HTTP ") + status;
+    return false;
+  }
+  const int size = http.getSize();
+  if (size < 4 || static_cast<size_t>(size) > capacity) {
+    http.end();
+    error = "Khung hình quá lớn cho bộ nhớ animation";
+    return false;
+  }
+  length = size;
+  return stream_jpeg(http, buffer, size, error);
+}
+
+// Download every animation frame back to back into the frame arena.
+bool download_frames(ServerScreen &screen) {
+  if (frameArena.empty()) return false;
+  size_t used = 0;
+  for (ScreenAnimation &animation : screen.animations) {
+    animation.frameOffsets.clear();
+    animation.frameLengths.clear();
+    for (const String &url : animation.frameUrls) {
+      size_t length = 0;
+      String error;
+      if (!download_jpeg_into(url, frameArena.data() + used, frameArena.size() - used,
+                              length, error)) {
+        Serial.printf("[Screen] Animation off: %s\n", error.c_str());
+        return false;
+      }
+      animation.frameOffsets.push_back(used);
+      animation.frameLengths.push_back(length);
+      used += length;
+    }
+  }
+  Serial.printf("[Screen] Animation frames ready: %u bytes\n", static_cast<unsigned>(used));
   return true;
 }
 
@@ -280,24 +383,8 @@ bool screen_service_download_image(const String &imageUrl,
     error = "Không đủ bộ nhớ cho ảnh";
     return false;
   }
-  uint8_t *buffer = jpeg.data();
-  WiFiClient *stream = http.getStreamPtr();
-  int received = 0;
-  uint32_t lastData = millis();
-  while (received < length && millis() - lastData < kHttpTimeoutMs) {
-    const int chunk = stream->readBytes(buffer + received,
-                                        min(length - received, 1024));
-    if (chunk > 0) {
-      received += chunk;
-      lastData = millis();
-    } else {
-      delay(1);
-    }
-  }
-  http.end();
-  if (received != length || buffer[0] != 0xff || buffer[1] != 0xd8) {
+  if (!stream_jpeg(http, jpeg.data(), length, error)) {
     jpeg.clear();
-    error = "Server không trả về ảnh JPEG hợp lệ";
     return false;
   }
   return true;
@@ -331,16 +418,27 @@ void screen_service_recycle(std::vector<uint8_t> &&jpeg) {
   spareJpeg = std::move(jpeg);
 }
 
+void screen_service_reserve_frames(size_t bytes) {
+  try {
+    frameArena.resize(bytes);
+  } catch (const std::bad_alloc &) {
+    Serial.printf("[Screen] Frame arena %u bytes failed: animation disabled\n",
+                  static_cast<unsigned>(bytes));
+  }
+}
+
+const uint8_t *screen_service_frame_data() {
+  return frameArena.empty() ? nullptr : frameArena.data();
+}
+
 bool screen_service_poll(ScreenResult &result) {
   if (responses == nullptr) return false;
   ScreenResult *completed = nullptr;
   if (xQueueReceive(responses, &completed, 0) != pdTRUE || completed == nullptr) {
     return false;
   }
-  result.ok = completed->ok;
-  result.error = std::move(completed->error);
-  result.screen = std::move(completed->screen);
-  result.jpeg = std::move(completed->jpeg);
+  // Move the whole result so newly added fields (imageUnchanged, frames...) are never lost.
+  result = std::move(*completed);
   delete completed;
   return true;
 }

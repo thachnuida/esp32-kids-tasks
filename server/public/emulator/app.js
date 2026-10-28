@@ -14,6 +14,11 @@ const RETRY_AFTER_ERROR_MS = 10000;
 let refreshTimer;
 let refreshIntervalMs = DEFAULT_REFRESH_MS;
 let lastFetchAt = 0;
+// Pet animations like the firmware: regions redrawn in turn with server frame JPEGs.
+const MAX_ANIMATIONS = 2;
+const MAX_ANIMATION_FRAMES = 4;
+let animations = [];   // { x, y, w, h, intervalMs, frames: Image[], index }
+let animationTimer;
 
 function log(message) {
   logLines.push(`${new Date().toLocaleTimeString('vi-VN')} ${message}`);
@@ -47,6 +52,12 @@ function draw() {
     return;
   }
   context.drawImage(currentImage, 0, 0, 480, 320);
+  // Frame 0 is part of the full image; later frames are drawn over their region.
+  for (const animation of animations) {
+    if (animation.index > 0) {
+      context.drawImage(animation.frames[animation.index], animation.x, animation.y, animation.w, animation.h);
+    }
+  }
   if (optimisticHotspot) {
     context.fillStyle = '#55ad75';
     context.fillRect(optimisticHotspot.x1 + 9, optimisticHotspot.y1 + 11, 16, 16);
@@ -92,6 +103,74 @@ function validateRequest(path, method, body) {
 
 function currentPath() {
   return currentScreen?.screen_url ?? '/api/v1/screen/main';
+}
+
+function stopAnimations() {
+  clearTimeout(animationTimer);
+  animationTimer = undefined;
+  animations = [];
+}
+
+function scheduleAnimation() {
+  clearTimeout(animationTimer);
+  animationTimer = undefined;
+  if (!animations.length || !apiKey) return;
+  animationTimer = setTimeout(animateTick, Math.min(...animations.map(item => item.intervalMs)));
+}
+
+function animateTick() {
+  animationTimer = undefined;
+  // Like the device: animation pauses while a request is pending.
+  if (!busy) {
+    for (const animation of animations) animation.index = (animation.index + 1) % animation.frames.length;
+    draw();
+  }
+  scheduleAnimation();
+}
+
+function loadImage(path, width, height, label) {
+  const image = new Image();
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      image.src = '';
+      reject(new Error(`Hết thời gian tải ${label} (15 giây).`));
+    }, 15000);
+    image.onload = () => {
+      clearTimeout(timer);
+      if (image.naturalWidth !== width || image.naturalHeight !== height) {
+        reject(new Error(`${label} sai kích thước: ${image.naturalWidth}×${image.naturalHeight}.`));
+      } else {
+        resolve(image);
+      }
+    };
+    image.onerror = () => { clearTimeout(timer); reject(new Error(`Không tải được ${label}.`)); };
+    image.src = path;
+  });
+}
+
+// Optional: an invalid animation or a failed frame only turns that animation off.
+async function loadAnimations(screen) {
+  const loaded = [];
+  for (const item of (Array.isArray(screen.animations) ? screen.animations : []).slice(0, MAX_ANIMATIONS)) {
+    const frames = Array.isArray(item.frames) ? item.frames.slice(0, MAX_ANIMATION_FRAMES) : [];
+    if (![item.x, item.y, item.w, item.h].every(Number.isInteger) || item.w <= 0 || item.h <= 0
+      || item.x < 0 || item.y < 0 || item.x + item.w > 480 || item.y + item.h > 320
+      || frames.length < 2 || !frames.every(frame => typeof frame === 'string')) {
+      log('[Screen] Ignored invalid animation');
+      continue;
+    }
+    try {
+      const images = await Promise.all(frames.map((frame, index) =>
+        loadImage(new URL(frame, location.href).pathname, item.w, item.h, `khung ${index}`)));
+      const interval = Number(item.interval_ms);
+      loaded.push({ x: item.x, y: item.y, w: item.w, h: item.h, frames: images, index: 0,
+        intervalMs: interval >= 200 && interval <= 60000 ? interval : 1000 });
+    } catch (error) {
+      log(`[Screen] Animation off: ${error.message}`);
+    }
+  }
+  if (loaded.length) log(`[Screen] Animation frames ready: ${loaded.map(item => item.frames.length).join('+')}`);
+  return loaded;
 }
 
 function scheduleRefresh(delay) {
@@ -151,22 +230,13 @@ async function loadScreen(path, method = 'GET', body, { skipUnchanged = false } 
   // if (!/^\/static\/renders\/screen_[a-f0-9]+\.jpg$/.test(imageUrl.pathname)) {
   //   throw new Error('URL ảnh không thuộc thư mục render.');
   // }
-  const image = new Image();
-  await new Promise((resolve, reject) => {
-    const timer = setTimeout(() => {
-      image.src = '';
-      reject(new Error('Hết thời gian tải JPEG (15 giây).'));
-    }, 15000);
-    image.onload = () => { clearTimeout(timer); resolve(); };
-    image.onerror = () => { clearTimeout(timer); reject(new Error('Không tải được JPEG.')); };
-    image.src = imageUrl.pathname;
-  });
-  if (image.naturalWidth !== 480 || image.naturalHeight !== 320) {
-    throw new Error(`JPEG sai kích thước: ${image.naturalWidth}×${image.naturalHeight}.`);
-  }
+  const image = await loadImage(imageUrl.pathname, 480, 320, 'JPEG');
+  const nextAnimations = await loadAnimations(screen);
   currentScreen = screen;
   currentImage = image;
   optimisticHotspot = undefined;
+  animations = nextAnimations;
+  scheduleAnimation();
   draw();
   applyRefreshInterval(screen);
   log(`[Screen] ${screen.screen_type} · ${screen.hotspots.length} hotspots · 480×320`);
@@ -231,6 +301,7 @@ $('#disconnect').addEventListener('click', () => {
   apiKey = '';
   clearTimeout(refreshTimer);
   refreshTimer = undefined;
+  stopAnimations();
   currentScreen = undefined;
   currentImage = undefined;
   optimisticHotspot = undefined;

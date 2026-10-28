@@ -24,6 +24,8 @@ constexpr uint32_t kScreenRefreshMs = 5UL * 60UL * 1000UL;
 // Bounds for a server-requested refresh (e.g. 8 s pet reaction screens).
 constexpr uint32_t kMinServerRefreshMs = 3000;
 constexpr size_t kJpegBufferBytes = 49152;
+// Pet animation frames (server keeps them under ANIMATION_BYTES_LIMIT in render.js).
+constexpr size_t kFrameArenaBytes = 40 * 1024;
 
 TFT_eSPI display;
 SPIClass touchSpi(HSPI);
@@ -44,6 +46,19 @@ bool screenDirty = true;
 uint32_t refreshIntervalMs = kScreenRefreshMs;
 // The 10 s retry back-off applies only after a failed request.
 bool lastRequestFailed;
+// The frame arena holds every frame of activeScreen.animations.
+bool animationsReady;
+uint8_t animationFrame[BonbaUi::kMaxScreenAnimations];
+uint32_t animationLastAt[BonbaUi::kMaxScreenAnimations];
+
+// The full screen image shows frame 0 of every animation; restart from there.
+void reset_animations() {
+  const uint32_t now = millis();
+  for (size_t i = 0; i < BonbaUi::kMaxScreenAnimations; i++) {
+    animationFrame[i] = 0;
+    animationLastAt[i] = now;
+  }
+}
 
 void apply_refresh_interval(const BonbaUi::ServerScreen &screen) {
   refreshIntervalMs = screen.refreshAfterMs == 0
@@ -98,35 +113,6 @@ void log_screen_hotspots() {
   }
 }
 
-bool fetch_and_draw(const String &path) {
-  lastScreenAttemptAt = millis();
-  BonbaUi::ServerScreen nextScreen;
-  String error;
-  if (!BonbaUi::screen_service_fetch(path, nextScreen, error)) {
-    show_message(error, TFT_YELLOW);
-    return false;
-  }
-
-  std::vector<uint8_t> &jpeg = activeJpeg;
-  if (!BonbaUi::screen_service_download_image(nextScreen.imageUrl, jpeg, error)) {
-    show_message(error, TFT_YELLOW);
-    return false;
-  }
-  const JRESULT result = TJpgDec.drawJpg(0, 0, jpeg.data(), jpeg.size());
-  if (result != JDR_OK) {
-    show_message("Không giải mã được ảnh màn hình", TFT_RED);
-    return false;
-  }
-  activeScreen = nextScreen;
-  apply_refresh_interval(activeScreen);
-  hotspotHighlighted = false;
-  screenDirty = false;
-  lastRequestFailed = false;
-  log_screen_hotspots();
-  lastFetchAt = millis();
-  return true;
-}
-
 void play_feedback() {
   tone(kBuzzerPin, 2000, 100);
 }
@@ -170,6 +156,33 @@ void restore_highlight(bool force = false) {
     return;
   }
   screenDirty = false;
+  reset_animations();
+}
+
+// Redraw each animated region with its next frame. Only runs while nothing else
+// (request, highlight, notice, message) owns the screen; the worker never
+// writes the frame arena then because it only does so during a request.
+void animate_pets(uint32_t now) {
+  if (!animationsReady || actionPending || hotspotHighlighted || screenDirty) return;
+  const uint8_t *arena = BonbaUi::screen_service_frame_data();
+  if (arena == nullptr) return;
+  const size_t count = min(activeScreen.animations.size(), BonbaUi::kMaxScreenAnimations);
+  for (size_t i = 0; i < count; i++) {
+    const BonbaUi::ScreenAnimation &animation = activeScreen.animations[i];
+    const size_t frames = animation.frameOffsets.size();
+    if (frames < 2 || now - animationLastAt[i] < animation.intervalMs) continue;
+    animationLastAt[i] = now;
+    animationFrame[i] = (animationFrame[i] + 1) % frames;
+    const JRESULT result = TJpgDec.drawJpg(
+        animation.x, animation.y, arena + animation.frameOffsets[animationFrame[i]],
+        animation.frameLengths[animationFrame[i]]);
+    if (result != JDR_OK) {
+      Serial.printf("[Screen] Animation frame failed: JPEG error=%d\n", result);
+      animationsReady = false;
+      restore_highlight(true);
+      return;
+    }
+  }
 }
 
 void handle_hotspot(const BonbaUi::ScreenHotspot &hotspot) {
@@ -198,6 +211,8 @@ void process_screen_result() {
   }
   if (result.imageUnchanged) {
     // Same picture as on screen: keep activeJpeg, only take the new hotspots/URL.
+    // Frames are content-hashed too, so the downloaded ones stay valid.
+    result.screen.animations = activeScreen.animations;
     activeScreen = result.screen;
     apply_refresh_interval(activeScreen);
     lastRequestFailed = false;
@@ -209,6 +224,7 @@ void process_screen_result() {
   const JRESULT decoded = TJpgDec.drawJpg(0, 0, result.jpeg.data(), result.jpeg.size());
   if (decoded != JDR_OK) {
     lastRequestFailed = true;
+    if (result.framesWritten) animationsReady = false;
     // Hand the buffer back so the next download reuses it instead of allocating.
     BonbaUi::screen_service_recycle(std::move(result.jpeg));
     show_message("Không giải mã được ảnh màn hình", TFT_RED);
@@ -221,6 +237,12 @@ void process_screen_result() {
   BonbaUi::screen_service_recycle(std::move(result.jpeg));
   hotspotHighlighted = false;
   screenDirty = false;
+  animationsReady = result.framesReady;
+  reset_animations();
+  if (!activeScreen.animations.empty()) {
+    Serial.printf("[Screen] Animation %s regions=%u\n", animationsReady ? "on" : "off",
+                  static_cast<unsigned>(activeScreen.animations.size()));
+  }
   log_screen_hotspots();
   lastFetchAt = millis();
   Serial.println("[Screen] Ready: touch enabled");
@@ -244,6 +266,9 @@ void setup() {
   std::vector<uint8_t> spare;
   spare.reserve(kJpegBufferBytes);
   BonbaUi::screen_service_recycle(std::move(spare));
+  BonbaUi::screen_service_reserve_frames(kFrameArenaBytes);
+  Serial.printf("[Boot] heap=%u largest=%u after JPEG + frame buffers\n", ESP.getFreeHeap(),
+                heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
   pinMode(kConfigPin, INPUT_PULLUP);
   pinMode(kBuzzerPin, OUTPUT);
   pinMode(kBacklightPin, OUTPUT);
@@ -266,9 +291,8 @@ void setup() {
 
   BonbaUi::wifi_service_begin(config_button_held());
   lastRetryAt = millis();
-  if (WiFi.status() == WL_CONNECTED) {
-    fetch_and_draw("/api/v1/screen/main");
-  }
+  // The first screen is fetched by loop() through the network task like every other
+  // one, so it also downloads the animation frames.
 }
 
 void loop() {
@@ -310,7 +334,9 @@ void loop() {
     String error;
     const String path = activeScreen.screenUrl.isEmpty()
         ? String("/api/v1/screen/main") : activeScreen.screenUrl;
-    const String currentImage = activeJpeg.empty() || screenDirty
+    // Skip the download only if the image and its animation frames are still valid here.
+    const bool framesValid = animationsReady || activeScreen.animations.empty();
+    const String currentImage = activeJpeg.empty() || screenDirty || !framesValid
         ? String() : activeScreen.imageUrl;
     actionPending = BonbaUi::screen_service_start_fetch(path, error, currentImage);
     lastScreenAttemptAt = now;
@@ -344,5 +370,6 @@ void loop() {
   }
   if (!pressed && touchWasPressed) Serial.println("[Touch] UP");
   touchWasPressed = pressed;
+  animate_pets(millis());
   delay(2);
 }
