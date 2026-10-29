@@ -407,11 +407,12 @@ export class Store {
     if (!effect) throw new HttpError(400, 'Hành động tương tác không hợp lệ.');
     this.pet(childId);
     this.transaction(() => {
-      const currentGold = this.get('SELECT gold FROM game_profiles WHERE child_id=?', childId).gold;
-      if (currentGold < effect.cost) throw new HttpError(409, 'Bé chưa đủ vàng để thực hiện hành động này.');
+      const profile = this.get('SELECT gold,exp FROM game_profiles WHERE child_id=?', childId);
+      if (profile.gold < effect.cost) throw new HttpError(409, 'Bé chưa đủ vàng để thực hiện hành động này.');
+      const exp = profile.exp + effect.exp;
       this.run(`UPDATE game_profiles SET gold=gold-?,heart=MIN(100,MAX(0,heart+?)),
-        energy=MIN(100,MAX(0,energy+?)),health=MIN(100,MAX(0,health+?)) WHERE child_id=?`,
-      effect.cost, effect.heart, effect.energy, effect.health, childId);
+        energy=MIN(100,MAX(0,energy+?)),health=MIN(100,MAX(0,health+?)),exp=?,level=? WHERE child_id=?`,
+      effect.cost, effect.heart, effect.energy, effect.health, exp, levelForExp(exp), childId);
     });
     return this.pet(childId);
   }
@@ -476,10 +477,12 @@ const HALF_HOUR = 30 * 60 * 1000;
 const TWO_HOURS = 2 * 60 * 60 * 1000;
 
 // Button effects (requirement.md): energy is hunger/fullness, so PLAY makes the pet a bit hungry.
+// `exp` is a small reward for caring for the pet (a 1-star task is worth EXP_PER_STAR = 100).
+export const INTERACTION_EXP = 10;
 const INTERACTIONS = {
-  FEED: { cost: 10, energy: 30, heart: 5, health: 0 },
-  PLAY: { cost: 10, energy: -5, heart: 15, health: 0 },
-  HEAL: { cost: 15, energy: 0, heart: 0, health: 30 },
+  FEED: { cost: 10, energy: 30, heart: 5, health: 0, exp: INTERACTION_EXP },
+  PLAY: { cost: 10, energy: -5, heart: 15, health: 0, exp: INTERACTION_EXP },
+  HEAL: { cost: 15, energy: 0, heart: 0, health: 30, exp: INTERACTION_EXP },
 };
 
 function vietnamMinutes(at) {

@@ -3,7 +3,7 @@ import { createHash, randomBytes, scryptSync, timingSafeEqual } from 'node:crypt
 import { fileURLToPath } from 'node:url';
 import { HttpError } from './store.js';
 import { validDate, weekStart } from './time.js';
-import { animalSpriteUrl, petState, renderMainScreen, renderTaskScreen } from './render.js';
+import { animalSpriteUrl, petState, renderActivityScreen, renderMainScreen, renderTaskScreen } from './render.js';
 
 const hash = value => createHash('sha256').update(value).digest('hex');
 const equal = (a, b) => timingSafeEqual(createHash('sha256').update(a).digest(), createHash('sha256').update(b).digest());
@@ -208,18 +208,20 @@ export function createApp({ store, parentPassword, deviceApiKey, cookieSecure = 
   app.post('/api/v1/action/interact', async (req, res) => {
     const child = store.resolveChild(req.body.child);
     const action = text(req.body.action ?? req.body.act, 'Hành động', 16).toUpperCase();
+    const before = store.pet(child.id);
     const pet = store.interact(child.id, action);
     const dashboard = store.snapshot(false);
-    const rendered = await renderMainScreen(dashboard.children, dashboard.date,
-      { reaction: { childId: child.id, action } });
-    screenResponse(req, res, 'MAIN_SCREEN', rendered, {
-      child: { id: child.id, name: child.name }, pet, date: dashboard.date,
+    // The left/right half of the main screen decides which animal set the pet uses.
+    const slot = Math.min(1, Math.max(0, dashboard.children.findIndex(item => item.id === child.id)));
+    const rendered = await renderActivityScreen({ ...child, pet }, slot, action, pet.exp - before.exp);
+    screenResponse(req, res, 'ACTIVITY_SCREEN', rendered, {
+      child: { id: child.id, name: child.name }, pet, date: dashboard.date, scene: rendered.scene,
       screen: {
-        screen_type: 'MAIN_SCREEN',
+        screen_type: 'ACTIVITY_SCREEN',
         image_url: `${imageBaseUrl(req)}${rendered.image}`,
         hotspots: rendered.hotspots,
         screen_url: rendered.screen_url,
-        ...(rendered.refresh_after_ms ? { refresh_after_ms: rendered.refresh_after_ms } : {}),
+        refresh_after_ms: rendered.refresh_after_ms,
       },
     });
   });

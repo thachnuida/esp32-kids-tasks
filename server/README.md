@@ -176,7 +176,7 @@ lượng, vàng game và streak được lưu riêng, không thay đổi số d�
 |---|---|---|
 | GET | `/api/v1/screen/main` | Tạo JPEG màn hình chính chia đôi cho tối đa hai trẻ và hotspots tương tác |
 | GET | `/api/v1/screen/tasks?child=1&date=YYYY-MM-DD` | Tạo lưới công việc 2×4; `date=prev`/`next` nhận `from=YYYY-MM-DD` |
-| POST | `/api/v1/action/interact` | `{ "child": "AN", "action": "FEED" }`; chấp nhận `FEED`, `PLAY`, `HEAL` |
+| POST | `/api/v1/action/interact` | `{ "child": "AN", "action": "FEED" }`; chấp nhận `FEED`, `PLAY`, `HEAL`; mỗi lần cộng 10 EXP và trả `ACTIVITY_SCREEN` (nền ngẫu nhiên, nút về trang chủ, tự quay về sau 10 giây) |
 | POST | `/api/v1/action/complete-task` | `{ "child": "AN", "task_id": 42 }`; hoàn thành task, cộng phần thưởng khi chuyển trạng thái |
 | POST | `/api/v1/action/uncomplete-task` | Cùng body như complete; bỏ hoàn thành và thu hồi EXP/vàng đã thưởng |
 | GET | `/static/renders/<file>.jpg` | Ảnh JPEG được tạo cho screen response |

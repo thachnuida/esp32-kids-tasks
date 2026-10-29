@@ -74,7 +74,7 @@ Hệ thống hoạt động theo mô hình **Server-Driven UI (Thin Client)**. B
 
 
 * **API Xử lý Tương tác Game:**
-* `POST /api/v1/action/interact`: Nhận `{ "child": "AN", "action": "FEED" | "PLAY" | "HEAL" }`. Trừ Vàng, áp dụng hiệu ứng theo bảng nút tương tác, trả về màn hình mới với trạng thái phản ứng tạm thời.
+* `POST /api/v1/action/interact`: Nhận `{ "child": "AN", "action": "FEED" | "PLAY" | "HEAL" }`. Trừ Vàng, áp dụng hiệu ứng theo bảng nút tương tác, cộng 10 EXP, rồi trả về màn hình hoạt động `ACTIVITY_SCREEN`: thú đang ăn/chơi/khám ở một bối cảnh ngẫu nhiên (ăn: dã ngoại, vườn trái cây, nhà bếp, nhà hàng; chơi: công viên, đồng ruộng, khu vui chơi, bãi biển; y tế: phòng khám, vườn thuốc, suối nước nóng) kèm nút `BTN_BACK_HOME` "Trở về màn hình chính". `refresh_after_ms: 10000` và `screen_url` là màn hình chính nên thiết bị tự quay về sau 10 giây. Ảnh nền sinh bằng `server/static/assets/activities/gen_activities.mjs`.
 * `POST /api/v1/action/complete-task`: Nhận `{ "child": "AN", "task_id": 101 }`. Đổi trạng thái task thành "Đã xong", cộng `EXP` + `Gold`, kiểm tra lên cấp/tiến hóa và trả về dữ liệu màn hình mới.
 * `GET /api/v1/screen/main`: Trả màn hình chính.
 * `GET /api/v1/screen/tasks?child=1&date=YYYY-MM-DD`: Trả màn hình việc cho trẻ/ngày. Có thể dùng `date=prev` hoặc `date=next` kèm `from=YYYY-MM-DD` để chuyển từ ngày đang xem, không luôn tính từ hôm nay.

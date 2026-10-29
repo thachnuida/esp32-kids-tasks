@@ -8,7 +8,7 @@ import { Store } from '../src/store.js';
 import { createApp } from '../src/app.js';
 import { localDate, nextMidnight, validDate, weekStart } from '../src/time.js';
 import sharp from 'sharp';
-import { get_pet_sprite } from '../src/render.js';
+import { ACTIVITY_SCENES, get_pet_sprite } from '../src/render.js';
 
 const password = 'test-parent-password-123';
 const apiKey = 'test-device-key-at-least-24-characters';
@@ -539,8 +539,14 @@ test('game interactions validate actions, charge game gold and render task hotsp
   assert.equal(fed.status, 200);
   assert.equal(fed.body.pet.heart, 55);
   assert.equal(fed.body.pet.energy, 70);
-  assert.equal(fed.body.refresh_after_ms, 8000, 'reaction screen asks the device to refresh soon');
-  assert.equal(fed.body.screen.refresh_after_ms, 8000);
+  assert.equal(fed.body.screen_type, 'ACTIVITY_SCREEN');
+  assert.equal(fed.body.pet.exp, 510, 'caring for the pet adds a little EXP on top of the task reward');
+  assert.ok(Object.keys(ACTIVITY_SCENES.FEED.scenes).includes(fed.body.scene));
+  assert.equal(fed.body.refresh_after_ms, 10000, 'activity screen returns to the main screen after 10 s');
+  assert.equal(fed.body.screen.refresh_after_ms, 10000);
+  assert.equal(fed.body.screen_url, '/api/v1/screen/main', 'the refresh goes back to the main screen');
+  assert.deepEqual(fed.body.hotspots.map(item => [item.id, item.api, item.method]),
+    [['BTN_BACK_HOME', '/api/v1/screen/main', 'GET']]);
   assert.ok(fed.body.animations.length >= 1, 'pet animation frames are sent');
   assert.ok(fed.body.animations[0].frames.every(frame => /^http:\/\/.+\/static\/renders\/screen_[a-f0-9]{20}\.jpg$/.test(frame)),
     'frame URLs are absolute like image_url');
@@ -712,9 +718,12 @@ test('all hotspot requests can be executed directly and return the next screen',
   for (const hotspot of main.hotspots.filter(item => item.method === 'POST')) {
     const result = await execute(hotspot);
     assert.equal(result.status, 200);
-    assert.equal(result.body.screen_type, 'MAIN_SCREEN');
+    assert.equal(result.body.screen_type, 'ACTIVITY_SCREEN');
     assert.ok(result.body.image_url);
     assert.ok(Array.isArray(result.body.hotspots));
+    // The back button on the activity screen leads to the main screen.
+    const home = await execute(result.body.hotspots.find(item => item.id === 'BTN_BACK_HOME'));
+    assert.equal(home.body.screen_type, 'MAIN_SCREEN');
   }
   const tasks = await execute(main.hotspots.find(item => item.id === `BTN_TASKS_${childId}`));
   assert.equal(tasks.body.screen_type, 'TASK_SCREEN');
@@ -726,9 +735,30 @@ test('all hotspot requests can be executed directly and return the next screen',
   assert.equal(completed.status, 200);
   assert.equal(completed.body.screen_type, 'TASK_SCREEN');
   assert.equal(completed.body.date, '2026-10-27');
-  assert.equal(completed.body.pet.exp, 500);
+  assert.equal(completed.body.pet.exp, 530);
   const reloaded = await f.request(completed.body.screen_url.slice(4), { device: true });
   assert.equal(reloaded.body.screen_type, 'TASK_SCREEN');
   const back = await execute(completed.body.hotspots.find(item => item.id === 'BTN_BACK_HOME'));
   assert.equal(back.body.screen_type, 'MAIN_SCREEN');
+});
+
+test('play and heal render an activity scene with the matching place and EXP', async t => {
+  const f = await fixture(t);
+  const childId = await f.child('Bé An');
+  const task = await f.task(childId);
+  await f.request('/v1/action/complete-task', { method: 'POST', device: true, auth: false, body: { task_id: task.id } });
+  f.store.run('UPDATE game_profiles SET gold=100 WHERE child_id=?', childId);
+  const scenes = new Set();
+  for (const action of ['PLAY', 'HEAL']) {
+    const places = Object.keys(ACTIVITY_SCENES[action].scenes);
+    const before = f.store.pet(childId).exp;
+    const result = await f.request('/v1/action/interact', {
+      method: 'POST', device: true, auth: false, body: { child: childId, action } });
+    assert.equal(result.status, 200);
+    assert.equal(result.body.screen_type, 'ACTIVITY_SCREEN');
+    assert.ok(places.includes(result.body.scene), `${action} scene ${result.body.scene}`);
+    assert.equal(result.body.pet.exp, before + 10);
+    scenes.add(result.body.scene);
+  }
+  assert.ok(scenes.size >= 1);
 });

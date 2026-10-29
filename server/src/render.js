@@ -345,17 +345,28 @@ export async function renderMainScreen(children, selectedDate, { reaction, now =
   }
   const image = await saveJpeg(await jpegWithin(JPEG_MAX_BYTES, quality => sharp(screens[0]).jpeg({ quality })));
 
-  // Each animated pet gets its region cut from every frame, as small JPEGs the device draws in turn.
+  const animations = await buildAnimations(screens, visible.map((child, index) => ({
+    id: `PET_${child.id}`, region: petRegion(index), frameCount: spriteFrames[index].length,
+  })));
+  return { image, hotspots, screen_url: '/api/v1/screen/main', animations,
+    ...(reactionShown ? { refresh_after_ms: REACTION_DISPLAY_MS } : {}) };
+
+}
+
+/**
+ * Each animated region is cut from every full-screen frame as small JPEGs the device draws in turn.
+ * `targets`: [{ id, region: {x,y,w,h}, frameCount }]; regions with fewer than two distinct frames are skipped.
+ */
+async function buildAnimations(screens, targets) {
   const animations = [];
   let animationBytes = 0;
-  for (const [index, child] of visible.entries()) {
-    if (spriteFrames[index].length < 2) continue;
-    const region = petRegion(index);
+  for (const { id, region, frameCount } of targets) {
+    if (frameCount < 2) continue;
     let crops;
     let bytes = Infinity;
-    // Lower the quality until this pet's frames fit what is left of the device's frame arena.
+    // Lower the quality until this region's frames fit what is left of the device's frame arena.
     for (const quality of FALLBACK_QUALITIES) {
-      crops = (await Promise.all(screens.slice(0, spriteFrames[index].length).map(screen =>
+      crops = (await Promise.all(screens.slice(0, frameCount).map(screen =>
         sharp(screen).extract({ left: region.x, top: region.y, width: region.w, height: region.h })
           .jpeg({ quality }).toBuffer())))
         // Drop frames identical to the previous one (e.g. no blink for ^^ eyes); the cycle wraps to frame 0.
@@ -366,12 +377,75 @@ export async function renderMainScreen(children, selectedDate, { reaction, now =
     }
     if (crops.length < 2 || animationBytes + bytes > ANIMATION_BYTES_LIMIT) continue;   // static pet
     animationBytes += bytes;
-    animations.push({ id: `PET_${child.id}`, ...region, interval_ms: ANIMATION_INTERVAL_MS,
+    animations.push({ id, ...region, interval_ms: ANIMATION_INTERVAL_MS,
       frames: await Promise.all(crops.map(saveJpeg)) });
   }
-  return { image, hotspots, screen_url: '/api/v1/screen/main', animations,
-    ...(reactionShown ? { refresh_after_ms: REACTION_DISPLAY_MS } : {}) };
+  return animations;
+}
 
+// Backgrounds come from static/assets/activities/gen_activities.mjs; one is picked at random per interaction.
+export const ACTIVITY_DISPLAY_MS = 10000;
+export const ACTIVITY_SCENES = {
+  FEED: { verb: 'đang ăn', scenes: {
+    picnic: 'buổi dã ngoại', orchard: 'vườn trái cây', kitchen: 'nhà bếp', restaurant: 'nhà hàng',
+    bakery: 'tiệm bánh', nightmarket: 'chợ đêm', campfire: 'lửa trại', strawberry: 'vườn dâu', icecream: 'xe kem', teahouse: 'quán trà',
+  } },
+  PLAY: { verb: 'đang chơi', scenes: {
+    park: 'công viên', ricefield: 'đồng ruộng', funfair: 'khu vui chơi', beach: 'bãi biển',
+    snow: 'tuyết trắng', forest: 'khu rừng', lake: 'hồ nước', soccer: 'sân bóng', lantern: 'hội đèn lồng', waterpark: 'công viên nước', windmill: 'cánh đồng hoa', balloons: 'lễ hội khinh khí cầu',
+  } },
+  HEAL: { verb: 'đang được chăm sóc', scenes: {
+    clinic: 'phòng khám', herbgarden: 'vườn thuốc', spring: 'suối nước nóng',
+    pharmacy: 'hiệu thuốc', greenhouse: 'nhà kính', bath: 'phòng tắm', rainbowhill: 'đồi cầu vồng', nightroom: 'phòng nghỉ', sunroom: 'phòng đầy nắng',
+  } },
+};
+const ACTIVITY_REGION = { x: 152, y: 88, w: 176, h: 176 };
+const ACTIVITY_BACK = { x1: 140, y1: 270, x2: 340, y2: 308 };
+
+/**
+ * Full-screen reaction after FEED/PLAY/HEAL: the pet in a random place for that action, with a button
+ * back to the main screen. The device also returns by itself after ACTIVITY_DISPLAY_MS (screen_url = main).
+ * @param {object} child Child with `pet`; `slot` (0 left, 1 right) picks that child's animal set.
+ * @param {string} action FEED | PLAY | HEAL
+ * @param {number} expGained EXP earned by this interaction (shown as a badge when > 0)
+ * @param {object} [options] `random` picks the scene (tests), `now` seeds the pet quote.
+ */
+export async function renderActivityScreen(child, slot, action, expGained,
+  { random = Math.random, now = new Date() } = {}) {
+  const activity = ACTIVITY_SCENES[action];
+  const names = Object.keys(activity.scenes);
+  const scene = names[Math.min(names.length - 1, Math.floor(random() * names.length))];
+  const state = REACTION_STATES[action];
+  const frames = await petSpriteFrames(slot, child.pet, state);
+  const background = await sharp(join(serverDirectory, 'static', 'assets', 'activities',
+    `${action.toLowerCase()}_${scene}.png`)).resize(width, height, { fit: 'fill' }).png().toBuffer();
+  const title = `${child.name} ${activity.verb} ở ${activity.scenes[scene]}`;
+  const backBox = { x: ACTIVITY_BACK.x1, y: ACTIVITY_BACK.y1,
+    width: ACTIVITY_BACK.x2 - ACTIVITY_BACK.x1, height: ACTIVITY_BACK.y2 - ACTIVITY_BACK.y1 };
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">
+    <style>text{font-family:Arial,sans-serif}</style>
+    <rect x="50" y="6" width="380" height="30" rx="12" fill="#3b2a1a" fill-opacity="0.78"/>
+    ${centerText({ x: 50, y: 6, width: 380, height: 30 }, title, { fontSize: 16, color: '#ffffff', fontWeight: 'bold' })}
+    <ellipse cx="240" cy="254" rx="52" ry="8" fill="#000" fill-opacity="0.22"/>
+    <rect x="${backBox.x}" y="${backBox.y}" width="${backBox.width}" height="${backBox.height}" rx="12" fill="#f59e0b" stroke="#fff7e0" stroke-width="2"/>
+    ${centerText(backBox, 'Trở về màn hình chính', { fontSize: 15, color: '#ffffff', fontWeight: 'bold' })}
+    ${expGained > 0 ? `<rect x="396" y="44" width="76" height="22" rx="11" fill="#facc00" stroke="#5f4006" stroke-width="1.5"/>
+    ${centerText({ x: 396, y: 44, width: 76, height: 22 }, `+${expGained} EXP`, { fontSize: 13, color: '#3b2a1a', fontWeight: 'bold' })}` : ''}
+  </svg>`;
+  const overlay = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">${
+    speechBubble(240, pickPetQuote(state, child.id, now))}</svg>`;
+  const base = await sharp(background).composite([{ input: Buffer.from(svg) }]).png().toBuffer();
+  const screens = [];
+  for (const frame of frames) {
+    screens.push(await composeScreen(base, [{ input: frame, left: 160, top: 96, width: 160, height: 160 }], overlay));
+  }
+  const image = await saveJpeg(await jpegWithin(JPEG_MAX_BYTES, quality => sharp(screens[0]).jpeg({ quality })));
+  const animations = await buildAnimations(screens,
+    [{ id: `PET_${child.id}`, region: ACTIVITY_REGION, frameCount: frames.length }]);
+  return {
+    image, animations, scene, screen_url: '/api/v1/screen/main', refresh_after_ms: ACTIVITY_DISPLAY_MS,
+    hotspots: [{ id: 'BTN_BACK_HOME', ...ACTIVITY_BACK, api: '/api/v1/screen/main', method: 'GET' }],
+  };
 }
 
 export async function renderTaskScreen(child, tasks, selectedDate) {

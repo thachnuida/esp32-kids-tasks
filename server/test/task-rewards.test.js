@@ -24,23 +24,24 @@ test('complete/uncomplete reverses exact rewards, supports negative gold and ret
   for (let cycle = 0; cycle < 3; cycle++) {
     store.editTask(task.id, { completed: 1 }, true);
     assert.equal(store.pet(1).gold, reward.gold - 10);
-    assert.equal(store.pet(1).exp, 500);
+    assert.equal(store.pet(1).exp, 510);
     store.editTask(task.id, { completed: 0 }, true);
     store.editTask(task.id, { completed: 0 }, true);
     assert.equal(store.pet(1).gold, -10);
-    assert.equal(store.pet(1).exp, 0);
+    assert.equal(store.pet(1).exp, 10);
     assert.equal(store.pet(1).level, 1);
     assert.equal(store.pet(1).stage, 'egg');
     assert.throws(() => store.interact(1, 'FEED'), { status: 409 });
+    assert.equal(store.pet(1).exp, 10);
     store.editTask(task.id, { completed: 1 }, true);
     assert.equal(store.pet(1).level, 3);
     assert.equal(store.pet(1).stage, 'egg');
     assert.equal(store.get('SELECT gold FROM game_task_rewards WHERE task_id=?', task.id).gold, reward.gold);
   }
   store.editTask(task.id, { title: 'Việc mới', stars: 9 });
-  assert.equal(store.pet(1).exp, 500, 'the reward is fixed when first completed');
+  assert.equal(store.pet(1).exp, 510, 'the reward is fixed when first completed');
   store.editTask(task.id, { deleted: 1 });
-  assert.equal(store.pet(1).exp, 0);
+  assert.equal(store.pet(1).exp, 10);
   assert.equal(store.pet(1).gold, -10);
 });
 
@@ -70,14 +71,14 @@ test('legacy database migrates without losing profiles or rewards and persists r
   store.interact(1, 'FEED');
   store.editTask(task.id, { completed: 0 });
   assert.equal(store.pet(1).gold, -10);
-  assert.equal(store.pet(1).exp, 0);
+  assert.equal(store.pet(1).exp, 10);
   store.close();
   store = new Store(filename);
   assert.equal(store.pet(1).gold, -10);
   assert.equal(store.get('SELECT active FROM game_task_rewards WHERE task_id=?', task.id).active, 0);
   store.editTask(task.id, { completed: 1 });
   assert.equal(store.pet(1).gold, before.gold - 10);
-  assert.equal(store.pet(1).exp, before.exp);
+  assert.equal(store.pet(1).exp, before.exp + 10);
 });
 
 test('reward reversal recalculates evolution and leaves other tasks rewards intact', t => {
