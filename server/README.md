@@ -62,7 +62,7 @@ trong bảng `sessions` bằng công cụ SQLite.
   một ngày chưa có danh sách, server tạo ngay từ **mẫu hiện tại**, kể cả ngày
   quá khứ/tương lai. Vì vậy nên cấu hình mẫu trước khi mở ngày muốn áp dụng.
   Mẫu mới thêm trong hôm nay áp dụng từ ngày chưa tạo tiếp theo; nếu cần việc
-  đó ngay hôm nay, thêm ở “Việc trong ngày” hoặc áp dụng mẫu khi ngày còn rỗng.
+  đó ngay hôm nay, thêm ở tab **Việc** (Theo ngày) hoặc áp dụng mẫu khi ngày còn rỗng.
 - Nếu ngày đang chọn chưa có việc, nút **“Áp dụng các việc cố định”** cho phép
   lấy lại các mẫu hiện tại đang áp dụng, phù hợp với thứ của ngày đó. Có thể
   dùng sau khi đã xóa hết việc; các dòng đã xóa vẫn giữ trong lịch sử, việc mới
@@ -72,24 +72,27 @@ trong bảng `sessions` bằng công cụ SQLite.
   đang hoạt động; không được sửa ngày tương lai, ngày quá 7 ngày, số sao, tên
   việc hay đổi quà.
 - **Duyệt việc, không chốt tuần.** Việc có ba trạng thái: chưa xong → bé đánh
-  dấu xong trên máy (**chờ duyệt**, hiện ⏳) → ba mẹ bấm **Xác nhận** (**đã duyệt**,
+  dấu xong trên máy (**chờ duyệt**, hiện ⏳) → ba mẹ bấm **Duyệt** (**đã duyệt**,
   hiện ⭐). Sao được cộng vào số dư **ngay lúc duyệt** (ledger kind `task`).
   Không có hạn duyệt: việc của ngày cũ vẫn duyệt được.
 - Trên máy, bé bỏ đánh dấu được khi việc còn chờ duyệt. Việc **đã duyệt bị khóa**
   trên máy (không hotspot; API trả 409 hoặc màn việc kèm thông báo); chỉ ba mẹ sửa.
-- Web: tab **Duyệt việc** liệt kê mọi việc chờ duyệt của mọi bé, có nút
-  **Xác nhận** và **Duyệt tất cả** theo từng bé. Ở **Việc trong ngày**, mỗi việc có
-  nút Xác nhận / Bỏ duyệt và **Xong & duyệt** (đánh dấu xong và duyệt một lần).
+- Web (tối ưu cho điện thoại, thanh tab ở đáy màn hình; trên máy tính thanh tab
+  nằm trên cùng): tab **Duyệt** liệt kê mọi việc chờ duyệt của mọi bé, có nút
+  **Duyệt** và **Duyệt tất cả** theo từng bé. Ở tab **Việc** (Theo ngày, chuyển
+  ngày bằng nút ‹ ›), mỗi việc có nút Duyệt / Bỏ duyệt và **Xong & duyệt**
+  (đánh dấu xong và duyệt một lần); nút bút chì mở form sửa, trong đó có nút xóa.
   **Bỏ duyệt** trừ lại sao (kind `task_reversal`) và đưa việc về chờ duyệt; muốn
-  về chưa xong thì bỏ hoàn thành. Sửa số sao, xóa hoặc bỏ hoàn thành một việc
+  về chưa xong thì bấm **Chưa xong**. Sửa số sao, xóa hoặc bỏ hoàn thành một việc
   đã duyệt ghi phần chênh lệch vào sổ sao (`correction`/`task_reversal`).
 - Số dư có thể **âm** (ví dụ bỏ duyệt sau khi bé đã tiêu sao). Khi âm, bé không
   gieo hay tưới được nhưng vẫn bán được cây đang chín.
-- Chỉ cha mẹ đổi quà, bằng số dư hiện có. Đổi quà trừ sao trong cùng
-  transaction, không có hủy đổi quà. Tên/giá quà tại lúc đổi được lưu riêng,
-  sửa quà không sửa lịch sử.
-- Cha mẹ có thể **cộng sao thưởng đặc biệt** cho trẻ đang chọn ngay dưới phần
-  thống kê: nhập số sao và lý do, bấm “Cộng sao ngay”. Sao cộng thẳng vào số dư,
+- Chỉ cha mẹ đổi quà, bằng số dư hiện có. Không có danh sách quà dựng sẵn: mỗi
+  lần đổi, ba mẹ vào tab **Sao & quà** → **Đổi quà**, tự nhập tên quà và số sao
+  cho trẻ đang chọn (nút bị khóa nếu chưa đủ sao). Đổi quà trừ sao trong cùng
+  transaction, không có hủy đổi quà. Lịch sử sao ngay bên dưới ghi lại mọi lần đổi.
+- Cha mẹ có thể **cộng sao thưởng đặc biệt** cho trẻ đang chọn ở tab
+  **Sao & quà** → **Thưởng sao**: nhập lý do và số sao (có nút chọn nhanh 1/2/5/10). Sao cộng thẳng vào số dư,
   dùng ngay được. Áp dụng cho cả trẻ đã ẩn. Lịch sử ghi loại `bonus`; không có
   hủy thưởng.
 - Bộ hẹn giờ chạy ở mốc nửa đêm, kiểm tra lại tối đa mỗi phút; khi khởi động và
@@ -161,6 +164,14 @@ không chạy lại). Trên máy chủ thật, làm theo thứ tự:
 Sau khi nâng cấp cần **nạp lại firmware** nếu firmware cũ dùng tên action cũ
 (xem phần hotspots) và tải lại `/emulator`.
 
+### Bỏ danh sách quà
+
+Khi khởi động, server xóa bảng `rewards` (danh sách quà dựng sẵn) và bỏ cột
+`reward_id` khỏi `redemptions`. Lịch sử đổi quà cũ giữ nguyên tên quà, số sao
+và thời điểm; số dư không đổi. Nên sao lưu `data/bonba.sqlite*` trước khi nâng
+cấp như trên. API thiết bị không còn trả `rewards`, nên tab quà trên ESP32 sẽ
+hiện “Chưa có quà đang mở để đổi”.
+
 ## API ESP32: một lần gọi cho toàn bộ trẻ
 
 Tất cả yêu cầu thiết bị gửi:
@@ -208,9 +219,6 @@ Ví dụ phản hồi:
         }
       ]
     }
-  ],
-  "rewards": [
-    { "id": 1, "title": "Một cuốn sách", "cost": 20, "active": 1 }
   ]
 }
 ```
@@ -220,8 +228,8 @@ Ví dụ phản hồi:
 âm. Các thời điểm ISO là UTC; `date` và `week_start` là ngày Việt Nam.
 `awaiting_approval` là tổng sao các việc đã đánh dấu xong nhưng chưa được ba mẹ
 duyệt. `approved_at` null = chưa duyệt (chờ duyệt nếu `completed` = 1). Không còn
-`pending_stars`, `next_settlement_at` hay trường thú cưng. Chỉ trả trẻ/quà đang
-hoạt động.
+`pending_stars`, `next_settlement_at`, `rewards` hay trường thú cưng. Chỉ trả
+trẻ đang hoạt động.
 
 ### `PATCH /api/device/tasks/:id`
 
@@ -387,7 +395,7 @@ mọi yêu cầu thay đổi dữ liệu, **bao gồm login/logout/DELETE**. DEL
 |---|---|---|
 | POST | `/api/login` | `{ "password": "..." }`, trả cookie |
 | POST | `/api/logout` | `{}` |
-| GET | `/api/dashboard` | Dashboard (mỗi bé có `balance`, `awaiting_approval`, `farm`) + `all_children`, `all_rewards`, `pending_count`, gồm cả đã ẩn |
+| GET | `/api/dashboard` | Dashboard (mỗi bé có `balance`, `awaiting_approval`, `farm`) + `all_children`, `pending_count`, gồm cả đã ẩn |
 | POST | `/api/children` | `{ "name": "Bé An", "active": true }` (`active` mặc định true) |
 | PUT | `/api/children/:id` | `{ "name": "Bé An", "active": true }` |
 | GET | `/api/children/:id/templates` | Mẫu của trẻ, `weekdays` là mảng số |
@@ -405,15 +413,13 @@ mọi yêu cầu thay đổi dữ liệu, **bao gồm login/logout/DELETE**. DEL
 | POST | `/api/children/:id/approve-all` | Duyệt tất cả việc chờ của bé; trả `{ "approved": n }` |
 | GET | `/api/farm/settings` | `water_cost`, `weekly_cap`, `crops` (key, tên, `seed`, `days`, `sell`) |
 | PUT | `/api/farm/settings` | `{ "water_cost": 1, "weekly_cap": 10, "crops": [ { "key": "cai", "seed": 1, "days": 2, "sell": 4 } ] }`; các trường đều tùy chọn |
-| POST | `/api/rewards` | `{ "title": "Sách", "cost": 20, "active": true }` (`active` mặc định true) |
-| PUT | `/api/rewards/:id` | `{ "title": "Sách", "cost": 20, "active": false }` |
-| POST | `/api/children/:id/redemptions` | `{ "reward_id": 1, "request_id": "unique-random-request-id" }` |
+| POST | `/api/children/:id/redemptions` | `{ "title": "Sách", "cost": 20, "request_id": "unique-random-request-id" }`; 409 nếu chưa đủ sao |
 | POST | `/api/children/:id/bonuses` | `{ "amount": 5, "reason": "Giúp đỡ người khác", "request_id": "unique-random-request-id" }`; trả 201 với `{ "bonus": {...}, "balance": 5 }` |
 | GET | `/api/children/:id/history` | `balance`, 100 dòng `ledger` mới nhất, 100 lần đổi quà mới nhất |
 | GET | `/api/children/:id/history?before=123` | Trang sổ sao tiếp theo, ID nhỏ hơn `123` |
 
-`request_id` phải khác nhau cho từng lần đổi. Gửi lại **cùng ID và cùng trẻ/quà**
-trả giao dịch cũ, không trừ thêm; tái dùng ID cho trẻ/quà khác trả 409.
+`request_id` phải khác nhau cho từng lần đổi. Gửi lại **cùng ID, cùng trẻ, tên quà và số sao**
+trả giao dịch cũ, không trừ thêm; tái dùng ID với dữ liệu khác trả 409.
 Giao diện giữ ID cho lần thử lại trong cùng trang khi lỗi mạng; không tải lại
 trang rồi bấm đổi lần nữa nếu chưa kiểm tra lịch sử.
 
@@ -424,7 +430,7 @@ Nếu tái dùng ID với dữ liệu khác, trả 409. Giao diện giữ ID đ�
 cùng trang khi lỗi mạng; sau khi tải lại trang, kiểm tra lịch sử trước khi cộng
 lại nếu chưa biết lần trước đã thành công hay chưa. Schema mới được thêm tự động khi khởi động, giữ dữ liệu cũ.
 
-Sao mỗi việc: số nguyên `0..1000`; giá quà: `1..1000000`; tên việc/quà:
+Sao mỗi việc: số nguyên `0..1000`; số sao đổi quà: `1..1000000`; tên việc/quà:
 tối đa 160 ký tự; tên trẻ: tối đa 80; ngày: `2000-01-01..2100-12-31`.
 
 Lỗi có dạng `{ "error": "Thông báo tiếng Việt" }`: 400 dữ liệu sai, 401 chưa

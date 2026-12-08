@@ -2,127 +2,214 @@
 <html lang="vi">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#f2f6f1">
   <title>Bonba · Gia đình</title>
   <link rel="stylesheet" href="/style.css">
   <script src="/app.js" defer></script>
 </head>
-<body>
-  <header><div><p class="eyebrow">BONBA FAMILY</p><h1>Mỗi ngày một tiến bộ</h1></div><a href="/emulator">Mô phỏng ESP32</a><button id="logout" hidden>Đăng xuất</button></header>
+<body class="signed-out">
+  <svg class="sprite" aria-hidden="true">
+    <symbol id="i-check" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m8.5 12.5 2.5 2.5 5-5.5"/></symbol>
+    <symbol id="i-star" viewBox="0 0 24 24"><path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8-4.3-4.1 5.9-.9z"/></symbol>
+    <symbol id="i-list" viewBox="0 0 24 24"><path d="M10 6h10M10 12h10M10 18h10"/><path d="m3.5 6 1.2 1.2L7 5M3.5 12l1.2 1.2L7 11M3.5 18l1.2 1.2L7 17"/></symbol>
+    <symbol id="i-sprout" viewBox="0 0 24 24"><path d="M12 20v-8"/><path d="M12 12c0-4 3-6.5 7.5-6.5 0 4.2-3 6.5-7.5 6.5z"/><path d="M12 14.5C12 11 9.5 9 5 9c0 3.4 2.6 5.5 7 5.5z"/><path d="M7 20h10"/></symbol>
+    <symbol id="i-users" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.5-3.5 3.2-5.5 6.5-5.5s6 2 6.5 5.5"/><path d="M16 4.8a3.5 3.5 0 0 1 0 6.4M18.5 14.8c1.7.8 2.8 2.6 3 5.2"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14.3-4.6L4 8"/><path d="M4 4v4h4"/><path d="M4 13a8 8 0 0 0 14.3 4.6L20 16"/><path d="M20 20v-4h-4"/></symbol>
+    <symbol id="i-logout" viewBox="0 0 24 24"><path d="M9 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h3"/><path d="m16 16 4-4-4-4"/><path d="M20 12H10"/></symbol>
+    <symbol id="i-left" viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></symbol>
+    <symbol id="i-right" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-edit" viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="m13.5 6.5 4 4"/></symbol>
+    <symbol id="i-gift" viewBox="0 0 24 24"><rect x="3.5" y="8" width="17" height="4" rx="1"/><path d="M5 12v7.5h14V12M12 8v11.5"/><path d="M12 8C10.5 4.5 7 4.5 7 6.5S10 8 12 8zM12 8c1.5-3.5 5-3.5 5-1.5S14 8 12 8z"/></symbol>
+  </svg>
+
+  <header class="appbar">
+    <h1>Bonba</h1>
+    <div class="appbar-actions">
+      <button id="refresh" class="icon-btn" type="button" aria-label="Làm mới" title="Làm mới" hidden><svg><use href="#i-refresh"/></svg></button>
+      <button id="logout" class="icon-btn" type="button" aria-label="Đăng xuất" title="Đăng xuất" hidden><svg><use href="#i-logout"/></svg></button>
+    </div>
+  </header>
+
   <main>
-    <p id="message" role="status" aria-live="polite"></p>
-    <section id="login-panel" class="card narrow">
-      <h2>Góc của cha mẹ</h2><p>Đăng nhập để cùng con xây dựng thói quen tốt.</p>
-      <form id="login-form"><label>Mật khẩu<input name="password" type="password" autocomplete="current-password" required maxlength="1024"></label><button class="primary">Đăng nhập</button></form>
+    <section id="login-panel" class="card login">
+      <h2>Góc của cha mẹ</h2>
+      <p class="note">Đăng nhập để duyệt việc, thưởng sao và đổi quà cho các con.</p>
+      <form id="login-form" class="stack">
+        <label>Mật khẩu<input name="password" type="password" autocomplete="current-password" required maxlength="1024"></label>
+        <button class="primary big">Đăng nhập</button>
+      </form>
     </section>
+
     <div id="workspace" hidden>
-      <section class="card toolbar">
-        <label>Con của bạn<select id="child-select" aria-label="Chọn trẻ"></select></label>
-        <label>Ngày công việc<input id="day-select" type="date" min="2000-01-01" max="2100-12-31"></label>
-        <button id="refresh">Làm mới</button><span id="today-label"></span>
-      </section>
-      <div id="stats" class="stats"></div>
-      <p class="note">Bé đánh dấu xong thì sao chờ ba mẹ duyệt. Sao được cộng ngay khi ba mẹ duyệt. Sửa việc đã duyệt sẽ điều chỉnh số dư ngay; số dư có thể âm nếu đã đổi quà.</p>
-      <section class="card">
-        <h2>Cộng sao thưởng cho <span id="bonus-child-name">trẻ đang chọn</span></h2>
-        <p class="note">Thưởng dịp đặc biệt: cộng ngay vào số sao hiện có, có thể dùng đổi quà. Không phụ thuộc ngày công việc đang xem.</p>
-        <form id="bonus-form" class="editor">
-          <label>Lý do thưởng<input name="reason" required maxlength="160" value="Thưởng đặc biệt"></label>
-          <label>Số sao thưởng<input name="amount" type="number" min="1" max="1000000" value="5" required></label>
-          <div class="actions"><button class="primary">Cộng sao ngay</button></div>
-        </form>
-      </section>
-      <nav aria-label="Quản lý">
-        <button class="tab active" data-tab="approvals">Duyệt việc <span id="pending-badge" class="count" hidden></span></button>
-        <button class="tab" data-tab="daily">Việc trong ngày</button>
-        <button class="tab" data-tab="recurring">Việc cố định</button>
-        <button class="tab" data-tab="gifts">Đổi quà</button>
-        <button class="tab" data-tab="farm">Nông trại</button>
-        <button class="tab" data-tab="family">Các con</button>
-        <button class="tab" data-tab="history">Lịch sử sao</button>
+      <nav id="tabbar" class="tabbar" aria-label="Quản lý">
+        <button type="button" data-tab="approvals" aria-current="page"><span class="tab-icon"><svg><use href="#i-check"/></svg><span id="pending-badge" class="count" hidden></span></span>Duyệt</button>
+        <button type="button" data-tab="stars"><span class="tab-icon"><svg><use href="#i-star"/></svg></span>Sao &amp; quà</button>
+        <button type="button" data-tab="tasks"><span class="tab-icon"><svg><use href="#i-list"/></svg></span>Việc</button>
+        <button type="button" data-tab="farm"><span class="tab-icon"><svg><use href="#i-sprout"/></svg></span>Nông trại</button>
+        <button type="button" data-tab="family"><span class="tab-icon"><svg><use href="#i-users"/></svg></span>Các con</button>
       </nav>
-      <section id="approvals" class="card tab-panel">
-        <h2>Duyệt việc</h2>
-        <p class="note">Bé đánh dấu xong thì việc nằm ở đây. Bấm “Xác nhận” để cộng sao vào số sao hiện có.</p>
+
+      <div id="child-tabs" class="child-tabs" role="group" aria-label="Chọn con"></div>
+
+      <section id="approvals" class="panel">
+        <div class="panel-head">
+          <h2>Chờ duyệt</h2>
+          <p class="note">Bé đánh dấu xong trên máy, ba mẹ duyệt để cộng sao.</p>
+        </div>
         <div id="approval-list"></div>
       </section>
-      <section id="daily" class="card tab-panel" hidden>
-        <h2>Việc trong ngày <span id="daily-date"></span></h2>
-        <div id="task-list"></div>
-        <button id="apply-templates" class="primary" type="button" hidden>Áp dụng các việc cố định</button>
-        <h3 id="task-heading">Thêm việc riêng cho ngày này</h3>
-        <form id="task-form" class="editor">
-          <input name="id" type="hidden">
-          <label>Công việc<input name="title" required maxlength="160"></label>
-          <label>Số sao<input name="stars" type="number" min="0" max="1000" value="1" required></label>
-          <label>Giờ (tùy chọn)<input name="time" type="time"></label>
-          <div class="actions"><button class="primary">Lưu công việc</button><button type="button" data-reset="task-form">Hủy sửa</button></div>
-        </form>
+
+      <section id="stars" class="panel" hidden>
+        <div class="card">
+          <div class="segmented" role="group" aria-label="Loại giao dịch">
+            <button type="button" data-mode="bonus" aria-pressed="true"><svg><use href="#i-plus"/></svg>Thưởng sao</button>
+            <button type="button" data-mode="redeem" aria-pressed="false"><svg><use href="#i-gift"/></svg>Đổi quà</button>
+          </div>
+
+          <form id="bonus-form" class="stack" data-mode-panel="bonus">
+            <label>Lý do thưởng<input name="reason" required maxlength="160" value="Thưởng đặc biệt"></label>
+            <div class="amount-field">
+              <label>Số sao<input name="amount" type="number" inputmode="numeric" min="1" max="1000000" value="5" required></label>
+              <div class="chips" role="group" aria-label="Chọn nhanh số sao">
+                <button type="button" class="chip" data-amount="1">1</button>
+                <button type="button" class="chip" data-amount="2">2</button>
+                <button type="button" class="chip" data-amount="5">5</button>
+                <button type="button" class="chip" data-amount="10">10</button>
+              </div>
+            </div>
+            <button class="primary big" data-submit-label>Cộng sao</button>
+          </form>
+
+          <form id="redeem-form" class="stack" data-mode-panel="redeem" hidden>
+            <label>Tên quà<input name="title" required maxlength="160" placeholder="Ví dụ: Đi công viên"></label>
+            <div class="amount-field">
+              <label>Số sao đổi<input name="cost" type="number" inputmode="numeric" min="1" max="1000000" value="10" required></label>
+              <div class="chips" role="group" aria-label="Chọn nhanh số sao">
+                <button type="button" class="chip" data-amount="5">5</button>
+                <button type="button" class="chip" data-amount="10">10</button>
+                <button type="button" class="chip" data-amount="20">20</button>
+                <button type="button" class="chip" data-amount="50">50</button>
+              </div>
+            </div>
+            <p id="redeem-hint" class="hint"></p>
+            <button class="primary big" data-submit-label>Đổi quà</button>
+          </form>
+        </div>
+
+        <div class="card">
+          <h2>Lịch sử sao</h2>
+          <div id="ledger-list"></div>
+          <button id="more-history" class="wide" type="button" hidden>Xem cũ hơn</button>
+        </div>
       </section>
-      <section id="recurring" class="card tab-panel" hidden>
-        <h2>Thói quen &amp; công việc cố định</h2>
-        <p class="note">Mẫu tự áp dụng cho ngày chưa được tạo danh sách. Ngày đã tạo giữ nguyên; nếu chưa có việc, có thể bấm “Áp dụng các việc cố định” ở “Việc trong ngày”. Chỉ lấy mẫu đang áp dụng phù hợp với thứ của ngày đã chọn. Xem một ngày cũng sẽ tạo danh sách ngày đó.</p>
-        <div id="template-list"></div>
-        <h3 id="template-heading">Thêm công việc cố định</h3>
-        <form id="template-form" class="editor">
-          <input name="id" type="hidden">
-          <label>Công việc<input name="title" required maxlength="160"></label>
-          <label>Số sao<input name="stars" type="number" min="0" max="1000" value="1" required></label>
-          <label>Giờ (tùy chọn)<input name="time" type="time"></label>
-          <fieldset class="weekdays"><legend>Lặp lại vào</legend>
-            <label><input type="checkbox" name="weekday" value="1" checked>T2</label>
-            <label><input type="checkbox" name="weekday" value="2" checked>T3</label>
-            <label><input type="checkbox" name="weekday" value="3" checked>T4</label>
-            <label><input type="checkbox" name="weekday" value="4" checked>T5</label>
-            <label><input type="checkbox" name="weekday" value="5" checked>T6</label>
-            <label><input type="checkbox" name="weekday" value="6" checked>T7</label>
-            <label><input type="checkbox" name="weekday" value="0" checked>CN</label>
-          </fieldset>
-          <label class="check"><input name="active" type="checkbox" checked>Đang áp dụng</label>
-          <div class="actions"><button class="primary">Lưu mẫu cố định</button><button type="button" data-reset="template-form">Hủy sửa</button></div>
-        </form>
+
+      <section id="tasks" class="panel" hidden>
+        <div class="segmented" role="group" aria-label="Loại việc">
+          <button type="button" data-view="day" aria-pressed="true">Theo ngày</button>
+          <button type="button" data-view="recurring" aria-pressed="false">Việc cố định</button>
+        </div>
+
+        <div data-view-panel="day">
+          <div class="date-nav">
+            <button id="day-prev" class="icon-btn" type="button" aria-label="Ngày trước"><svg><use href="#i-left"/></svg></button>
+            <label class="date-field"><span id="daily-date">Hôm nay</span><input id="day-select" type="date" min="2000-01-01" max="2100-12-31" aria-label="Chọn ngày"></label>
+            <button id="day-next" class="icon-btn" type="button" aria-label="Ngày sau"><svg><use href="#i-right"/></svg></button>
+            <button id="day-today" type="button">Hôm nay</button>
+          </div>
+          <div class="card">
+            <p id="day-progress" class="note"></p>
+            <div id="task-list"></div>
+            <button id="apply-templates" class="primary wide" type="button" hidden>Áp dụng các việc cố định</button>
+            <details id="task-editor" class="editor-box">
+              <summary id="task-heading">Thêm việc cho ngày này</summary>
+              <form id="task-form" class="editor">
+                <input name="id" type="hidden">
+                <label class="span">Công việc<input name="title" required maxlength="160"></label>
+                <label>Số sao<input name="stars" type="number" inputmode="numeric" min="0" max="1000" value="1" required></label>
+                <label>Giờ (tùy chọn)<input name="time" type="time"></label>
+                <div class="actions">
+                  <button class="primary">Lưu</button>
+                  <button type="button" data-reset="task-form">Hủy</button>
+                  <button type="button" class="danger push" data-delete="task" hidden>Xóa việc</button>
+                </div>
+              </form>
+            </details>
+          </div>
+        </div>
+
+        <div data-view-panel="recurring" hidden>
+          <div class="card">
+            <p class="note">Tự thêm vào các ngày mới theo đúng thứ đã chọn. Ngày đã có danh sách thì giữ nguyên.</p>
+            <div id="template-list"></div>
+            <details id="template-editor" class="editor-box">
+              <summary id="template-heading">Thêm việc cố định</summary>
+              <form id="template-form" class="editor">
+                <input name="id" type="hidden">
+                <label class="span">Công việc<input name="title" required maxlength="160"></label>
+                <label>Số sao<input name="stars" type="number" inputmode="numeric" min="0" max="1000" value="1" required></label>
+                <label>Giờ (tùy chọn)<input name="time" type="time"></label>
+                <fieldset class="weekdays span"><legend>Lặp lại vào</legend>
+                  <label><input type="checkbox" name="weekday" value="1" checked><span>T2</span></label>
+                  <label><input type="checkbox" name="weekday" value="2" checked><span>T3</span></label>
+                  <label><input type="checkbox" name="weekday" value="3" checked><span>T4</span></label>
+                  <label><input type="checkbox" name="weekday" value="4" checked><span>T5</span></label>
+                  <label><input type="checkbox" name="weekday" value="5" checked><span>T6</span></label>
+                  <label><input type="checkbox" name="weekday" value="6" checked><span>T7</span></label>
+                  <label><input type="checkbox" name="weekday" value="0" checked><span>CN</span></label>
+                </fieldset>
+                <label class="check span"><input name="active" type="checkbox" checked>Đang áp dụng</label>
+                <div class="actions">
+                  <button class="primary">Lưu</button>
+                  <button type="button" data-reset="template-form">Hủy</button>
+                  <button type="button" class="danger push" data-delete="template" hidden>Xóa mẫu</button>
+                </div>
+              </form>
+            </details>
+          </div>
+        </div>
       </section>
-      <section id="gifts" class="card tab-panel" hidden>
-        <h2>Món quà cho sự cố gắng</h2><p>Dùng sao hiện có để đổi quà. Không thể hủy giao dịch đổi quà.</p>
-        <div id="reward-list"></div>
-        <h3 id="reward-heading">Thêm quà</h3>
-        <form id="reward-form" class="editor">
-          <input name="id" type="hidden">
-          <label>Tên quà<input name="title" required maxlength="160"></label>
-          <label>Sao cần đổi<input name="cost" type="number" min="1" max="1000000" value="10" required></label>
-          <label class="check"><input name="active" type="checkbox" checked>Cho phép đổi</label>
-          <div class="actions"><button class="primary">Lưu quà</button><button type="button" data-reset="reward-form">Hủy sửa</button></div>
-        </form>
+
+      <section id="farm" class="panel" hidden>
+        <div class="card">
+          <div class="row-head">
+            <h2>Vườn của <span id="farm-child-name">bé</span></h2>
+            <span id="farm-profit" class="pill"></span>
+          </div>
+          <div id="plot-list"></div>
+        </div>
+        <details class="card editor-box">
+          <summary>Giá hạt, giá bán và tiền tưới</summary>
+          <p class="note">Giá mới chỉ áp dụng cho cây gieo sau khi lưu.</p>
+          <form id="farm-form" class="farm-form">
+            <div id="farm-crops"></div>
+            <label>Giá tưới (sao)<input name="water_cost" type="number" inputmode="numeric" min="0" max="100" step="1" required></label>
+            <label>Lời tối đa mỗi tuần (sao)<input name="weekly_cap" type="number" inputmode="numeric" min="0" max="1000" step="1" required></label>
+            <div class="actions"><button class="primary">Lưu cài đặt nông trại</button></div>
+          </form>
+        </details>
       </section>
-      <section id="farm" class="card tab-panel" hidden>
-        <h2>Nông trại</h2>
-        <p class="note">Giá mới chỉ áp dụng cho cây gieo sau khi lưu; cây đang trồng giữ giá lúc gieo.</p>
-        <form id="farm-form" class="farm-form">
-          <div id="farm-crops"></div>
-          <label>Giá tưới (sao)<input name="water_cost" type="number" min="0" max="100" step="1" required></label>
-          <label>Lời tối đa mỗi tuần (sao)<input name="weekly_cap" type="number" min="0" max="1000" step="1" required></label>
-          <div class="actions"><button class="primary">Lưu cài đặt nông trại</button></div>
-        </form>
-        <h3>Vườn của <span id="farm-child-name">trẻ đang chọn</span></h3>
-        <p id="farm-profit" class="note"></p>
-        <div id="plot-list"></div>
-      </section>
-      <section id="family" class="card tab-panel" hidden>
-        <h2>Các con trong gia đình</h2><div id="child-list"></div>
-        <h3 id="child-heading">Thêm trẻ</h3>
-        <form id="child-form" class="editor">
-          <input name="id" type="hidden">
-          <label>Tên trẻ<input name="name" required maxlength="80"></label>
-          <label class="check"><input name="active" type="checkbox" checked>Hiển thị trên ESP32</label>
-          <div class="actions"><button class="primary">Lưu trẻ</button><button type="button" data-reset="child-form">Hủy sửa</button></div>
-        </form>
-      </section>
-      <section id="history" class="card tab-panel" hidden>
-        <h2>Lịch sử cộng / trừ sao</h2><div id="ledger-list"></div><button id="more-history" hidden>Xem cũ hơn</button>
-        <h3>100 lần đổi quà gần nhất</h3><div id="redemption-list"></div>
+
+      <section id="family" class="panel" hidden>
+        <div class="card">
+          <h2>Các con</h2>
+          <div id="child-list"></div>
+          <details id="child-editor" class="editor-box">
+            <summary id="child-heading">Thêm trẻ</summary>
+            <form id="child-form" class="editor">
+              <input name="id" type="hidden">
+              <label class="span">Tên trẻ<input name="name" required maxlength="80"></label>
+              <label class="check span"><input name="active" type="checkbox" checked>Hiển thị trên ESP32</label>
+              <div class="actions"><button class="primary">Lưu</button><button type="button" data-reset="child-form">Hủy</button></div>
+            </form>
+          </details>
+        </div>
+        <a class="card link-card" href="/emulator">Mô phỏng màn hình ESP32<svg><use href="#i-right"/></svg></a>
       </section>
     </div>
   </main>
-  <footer>Bonba Family · Cùng con lớn lên từng ngày · Asia/Ho_Chi_Minh</footer>
+
+  <p id="message" class="toast" role="status" aria-live="polite"></p>
 </body>
 </html>
