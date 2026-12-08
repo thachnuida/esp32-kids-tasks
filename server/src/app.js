@@ -1,7 +1,7 @@
 import express from 'express';
 import { createHash, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { HttpError } from './store.js';
+import { APPROVED_TASK_LOCKED, HttpError } from './store.js';
 import { addDays, validDate } from './time.js';
 import { animalSpriteUrl, petState, renderActivityScreen, renderMainScreen, renderPricesScreen, renderSeedsScreen,
   renderTaskScreen } from './render.js';
@@ -284,7 +284,17 @@ export function createApp({ store, parentPassword, deviceApiKey, cookieSecure = 
     if (req.body.return_screen !== undefined && req.body.return_screen !== 'tasks') {
       throw new HttpError(400, 'return_screen không hợp lệ.');
     }
-    const task = store.editTask(taskId, { completed }, true);
+    // A stale task screen may still offer a task a parent approved meanwhile: show the fresh task
+    // screen (the task is now locked) with HTTP 200 instead of a 409 the device cannot display.
+    let task;
+    let notice;
+    try {
+      task = store.editTask(taskId, { completed }, true);
+    } catch (error) {
+      if (!(error instanceof HttpError && error.status === 409 && error.message === APPROVED_TASK_LOCKED)) throw error;
+      task = store.get('SELECT * FROM tasks WHERE id=?', taskId);
+      notice = APPROVED_TASK_LOCKED;
+    }
     const child = store.child(task.child_id);
     const dashboard = store.snapshot(false);
     const returnTasks = req.body.return_screen === 'tasks';
@@ -293,7 +303,7 @@ export function createApp({ store, parentPassword, deviceApiKey, cookieSecure = 
       : await renderMainScreen(dashboard.children, dashboard.date);
     const screenType = returnTasks ? 'TASK_SCREEN' : 'MAIN_SCREEN';
     screenResponse(req, res, screenType, rendered, {
-      task, child: { id: child.id, name: child.name },
+      task, child: { id: child.id, name: child.name }, ...(notice ? { notice } : {}),
       date: returnTasks ? task.date : dashboard.date,
       screen: {
         screen_type: screenType,

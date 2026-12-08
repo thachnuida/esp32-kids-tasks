@@ -9,6 +9,9 @@ const vietnamClockFormatter = new Intl.DateTimeFormat('en-GB', {
   hourCycle: 'h23',
 });
 
+/** Refusal when the device tries to change a task a parent already approved. */
+export const APPROVED_TASK_LOCKED = 'Ba mẹ đã duyệt việc này rồi.';
+
 export class HttpError extends Error {
   constructor(status, message) {
     super(message);
@@ -483,7 +486,7 @@ export class Store {
       const { approve, ...fields } = data;
       if (device && task.approved_at && fields.completed !== undefined
         && Number(fields.completed) !== task.completed) {
-        throw new HttpError(409, 'Ba mẹ đã duyệt việc này rồi.');
+        throw new HttpError(409, APPROVED_TASK_LOCKED);
       }
       const next = { ...task, ...fields };
       const reversed = Boolean(task.approved_at) && !(next.completed && !next.deleted);

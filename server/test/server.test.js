@@ -890,6 +890,52 @@ test('farm refusals return 200 with notice and refresh_after_ms 4000', async t =
   assert.equal(f.store.balance(childId), 20 - 3 - 1);
 });
 
+test('stale task screen: unchecking a task the parent approved meanwhile returns 200 with the task screen', async t => {
+  const f = await fixture(t, '2026-10-27T03:00:00Z');
+  const childId = await f.child('Bé An');
+  const task = await f.task(childId, 3);
+  const device = { method: 'POST', device: true, auth: false, csrf: false };
+  const done = await f.request('/v1/action/complete-task', { ...device,
+    body: { child: childId, task_id: task.id, return_screen: 'tasks' } });
+  const stale = done.body.hotspots.find(item => item.taskId === task.id);
+  assert.equal(stale.api, '/api/v1/action/uncomplete-task');
+  await approve(f, task.id);
+  const balance = f.store.balance(childId);
+  const result = await f.request(stale.api.slice(4), { ...device, body: stale.body });
+  assert.equal(result.status, 200, JSON.stringify(result.body));
+  assert.equal(result.body.screen_type, 'TASK_SCREEN');
+  assert.equal(result.body.notice, 'Ba mẹ đã duyệt việc này rồi.');
+  assert.ok(result.body.task.approved_at, 'the task stays approved');
+  assert.equal(result.body.task.completed, 1);
+  assert.equal(result.body.hotspots.find(item => item.taskId === task.id), undefined, 'now locked');
+  assert.equal(f.store.balance(childId), balance);
+  const toMain = await f.request('/v1/action/uncomplete-task', { ...device, body: { task_id: task.id } });
+  assert.equal(toMain.status, 200);
+  assert.equal(toMain.body.screen_type, 'MAIN_SCREEN');
+  const missing = await f.request('/v1/action/uncomplete-task', { ...device, body: { task_id: 99999 } });
+  assert.equal(missing.status, 404, 'other errors still propagate');
+});
+
+test('stale seeds screen: planting into an occupied plot is a 200 notice and charges nothing', async t => {
+  const f = await fixture(t, '2026-10-27T03:00:00Z');
+  const childId = await f.child('Bé An');
+  await bonus(f, childId, 10, 'stale-seeds');
+  const seeds = await f.request(`/v1/screen/seeds?child=${childId}&slot=0`, { device: true, auth: false });
+  const plant = crop => seeds.body.hotspots.find(item => item.body?.crop === crop);
+  const device = { method: 'POST', device: true, auth: false, csrf: false };
+  assert.equal((await f.request('/v1/action/farm', { ...device, body: plant('cai').body })).body.notice, 'Đã gieo Rau cải!');
+  const balance = f.store.balance(childId);
+  const ledgerRows = f.store.get('SELECT COUNT(*) AS n FROM ledger WHERE child_id=?', childId).n;
+  const again = await f.request('/v1/action/farm', { ...device, body: plant('bi').body });
+  assert.equal(again.status, 200);
+  assert.equal(again.body.screen_type, 'MAIN_SCREEN');
+  assert.equal(again.body.notice, 'Ô này đã có cây rồi!');
+  assert.equal(again.body.refresh_after_ms, 4000);
+  assert.equal(f.store.balance(childId), balance);
+  assert.equal(f.store.get('SELECT COUNT(*) AS n FROM ledger WHERE child_id=?', childId).n, ledgerRows);
+  assert.equal(f.store.farm(childId).plots[0].crop, 'cai');
+});
+
 test('farm action rejects bad input with 400', async t => {
   const f = await fixture(t, '2026-10-27T03:00:00Z');
   const childId = await f.child('Bé An');
