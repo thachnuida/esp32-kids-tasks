@@ -1,13 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
-import { randomInt } from 'node:crypto';
 import { addDays, localDate, weekStart, weekday } from './time.js';
 import { DEFAULT_CROPS, DEFAULT_WATER_COST, DEFAULT_WEEKLY_CAP, PLOTS, plotView, sellPayout } from './farm.js';
-import { animalForm, levelForExp, petStage, taskExp } from './progression.js';
-
-const vietnamClockFormatter = new Intl.DateTimeFormat('en-GB', {
-  timeZone: 'Asia/Ho_Chi_Minh', hour: '2-digit', minute: '2-digit',
-  hourCycle: 'h23',
-});
 
 /** Refusal when the device tries to change a task a parent already approved. */
 export const APPROVED_TASK_LOCKED = 'Ba mẹ đã duyệt việc này rồi.';
@@ -73,27 +66,6 @@ export class Store {
         amount INTEGER NOT NULL CHECK(amount BETWEEN 1 AND 1000000),
         reason TEXT NOT NULL, request_id TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL
       );
-      CREATE TABLE IF NOT EXISTS game_profiles (
-        child_id INTEGER PRIMARY KEY REFERENCES children(id) ON DELETE CASCADE,
-        exp INTEGER NOT NULL DEFAULT 0 CHECK(exp >= 0),
-        level INTEGER NOT NULL DEFAULT 1 CHECK(level >= 1),
-        heart INTEGER NOT NULL DEFAULT 100 CHECK(heart BETWEEN 0 AND 100),
-        energy INTEGER NOT NULL DEFAULT 100 CHECK(energy BETWEEN 0 AND 100),
-        gold INTEGER NOT NULL DEFAULT 0,
-        streak INTEGER NOT NULL DEFAULT 0 CHECK(streak >= 0),
-        last_streak_date TEXT,
-        heart_updated_at TEXT NOT NULL,
-        energy_updated_at TEXT NOT NULL,
-        energy_day_ticks INTEGER NOT NULL DEFAULT 0,
-        health INTEGER NOT NULL DEFAULT 100 CHECK(health BETWEEN 0 AND 100),
-        health_updated_at TEXT
-      );
-      CREATE TABLE IF NOT EXISTS game_task_rewards (
-        task_id INTEGER PRIMARY KEY REFERENCES tasks(id),
-        child_id INTEGER NOT NULL REFERENCES children(id),
-        exp INTEGER NOT NULL, gold INTEGER NOT NULL, created_at TEXT NOT NULL,
-        active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0,1))
-      );
       CREATE TABLE IF NOT EXISTS farm_settings (
         id INTEGER PRIMARY KEY CHECK(id=1),
         water_cost INTEGER NOT NULL, weekly_cap INTEGER NOT NULL
@@ -120,47 +92,8 @@ export class Store {
     `);
     this.seedFarm();
     this.migrateSettlements();
-    this.transaction(() => {
-      const schema = this.get("SELECT sql FROM sqlite_master WHERE name='game_profiles'").sql;
-      if (/CHECK\s*\(\s*gold\s*>=\s*0\s*\)/i.test(schema)) {
-        this.db.exec(`
-          CREATE TABLE game_profiles_migrated (
-            child_id INTEGER PRIMARY KEY REFERENCES children(id) ON DELETE CASCADE,
-            exp INTEGER NOT NULL DEFAULT 0 CHECK(exp >= 0),
-            level INTEGER NOT NULL DEFAULT 1 CHECK(level >= 1),
-            heart INTEGER NOT NULL DEFAULT 100 CHECK(heart BETWEEN 0 AND 100),
-            energy INTEGER NOT NULL DEFAULT 100 CHECK(energy BETWEEN 0 AND 100),
-            gold INTEGER NOT NULL DEFAULT 0,
-            streak INTEGER NOT NULL DEFAULT 0 CHECK(streak >= 0),
-            last_streak_date TEXT,
-            heart_updated_at TEXT NOT NULL,
-            energy_updated_at TEXT NOT NULL,
-            energy_day_ticks INTEGER NOT NULL DEFAULT 0
-          );
-          INSERT INTO game_profiles_migrated
-            SELECT child_id,exp,level,heart,energy,gold,streak,last_streak_date,
-              heart_updated_at,energy_updated_at,energy_day_ticks FROM game_profiles;
-          DROP TABLE game_profiles;
-          ALTER TABLE game_profiles_migrated RENAME TO game_profiles;
-        `);
-      }
-      const profileColumns = this.all('PRAGMA table_info(game_profiles)').map(column => column.name);
-      if (!profileColumns.includes('health')) {
-        this.db.exec(`ALTER TABLE game_profiles ADD COLUMN health INTEGER NOT NULL DEFAULT 100
-          CHECK(health BETWEEN 0 AND 100)`);
-      }
-      if (!profileColumns.includes('health_updated_at')) {
-        this.db.exec('ALTER TABLE game_profiles ADD COLUMN health_updated_at TEXT');
-      }
-      // Levels follow the EXP curve in progression.js; recompute when the curve changes.
-      for (const profile of this.all('SELECT child_id,exp,level FROM game_profiles')) {
-        const level = levelForExp(profile.exp);
-        if (level !== profile.level) this.run('UPDATE game_profiles SET level=? WHERE child_id=?', level, profile.child_id);
-      }
-      if (!this.all('PRAGMA table_info(game_task_rewards)').some(column => column.name === 'active')) {
-        this.db.exec('ALTER TABLE game_task_rewards ADD COLUMN active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0,1))');
-      }
-    });
+    // The pet game (profiles, EXP, gold) was replaced by the farm; its tables carried no ledger data.
+    this.db.exec('DROP TABLE IF EXISTS game_task_rewards; DROP TABLE IF EXISTS game_profiles;');
   }
 
   // One-time move from weekly settlement to immediate parent approval.
@@ -500,138 +433,11 @@ export class Store {
         approved_at=? WHERE id=?`,
       next.title, next.stars, next.time, Number(next.completed), Number(next.deleted),
       completedAt, this.timestamp(), reversed ? null : task.approved_at, id);
-      this.rewardGameTask({ ...task, ...next });
       if (approve && !next.deleted) {
         this.approveTaskRow(this.get('SELECT * FROM tasks WHERE id=?', id));
       }
       return this.get('SELECT * FROM tasks WHERE id=?', id);
     });
-  }
-
-  ensureGameProfile(childId) {
-    const now = this.timestamp();
-    this.run(`INSERT OR IGNORE INTO game_profiles(child_id,heart_updated_at,energy_updated_at,health_updated_at)
-      VALUES(?,?,?,?)`, childId, now, now, now);
-  }
-
-  rewardGameTask(task) {
-    const shouldReward = Boolean(task.completed && !task.deleted);
-    let reward = this.get('SELECT * FROM game_task_rewards WHERE task_id=?', task.id);
-    if (!reward && !shouldReward) return;
-    this.ensureGameProfile(task.child_id);
-    if (!reward) {
-      this.run(`INSERT INTO game_task_rewards(task_id,child_id,exp,gold,created_at,active)
-        VALUES(?,?,?,?,?,0)`, task.id, task.child_id, taskExp(task.stars), randomInt(10, 21), this.timestamp());
-      reward = this.get('SELECT * FROM game_task_rewards WHERE task_id=?', task.id);
-    }
-    if (Boolean(reward.active) === shouldReward) return;
-    const direction = shouldReward ? 1 : -1;
-    const exp = reward.exp * direction;
-    const gold = reward.gold * direction;
-    const totalExp = this.get('SELECT exp FROM game_profiles WHERE child_id=?', task.child_id).exp + exp;
-    this.run('UPDATE game_profiles SET exp=?,level=?,gold=gold+? WHERE child_id=?',
-      totalExp, levelForExp(totalExp), gold, task.child_id);
-    this.run('UPDATE game_task_rewards SET active=? WHERE task_id=?', Number(shouldReward), task.id);
-    if (!shouldReward) return;
-    const dayTasks = this.all(`SELECT completed,deleted FROM tasks WHERE child_id=? AND date=?
-      AND deleted=0`, task.child_id, task.date);
-    if (dayTasks.length && dayTasks.every(item => item.completed)) {
-      const profile = this.get('SELECT streak,last_streak_date FROM game_profiles WHERE child_id=?', task.child_id);
-      if (profile.last_streak_date !== task.date) {
-        const previous = new Date(`${task.date}T00:00:00Z`);
-        previous.setUTCDate(previous.getUTCDate() - 1);
-        const streak = profile.last_streak_date === previous.toISOString().slice(0, 10)
-          ? profile.streak + 1 : 1;
-        this.run('UPDATE game_profiles SET streak=?,last_streak_date=? WHERE child_id=?',
-          streak, task.date, task.child_id);
-      }
-    }
-  }
-
-  pet(childId) {
-    this.child(childId);
-    this.ensureGameProfile(childId);
-    return this.transaction(() => {
-      const profile = this.get('SELECT * FROM game_profiles WHERE child_id=?', childId);
-      const nowMs = this.clock().getTime();
-      let { heart, energy, health } = profile;
-      let heartAt = Date.parse(profile.heart_updated_at);
-      let energyAt = Date.parse(profile.energy_updated_at);
-      // Profiles created before the health stat existed start counting from now.
-      let healthAt = profile.health_updated_at ? Date.parse(profile.health_updated_at) : nowMs;
-      let daytimeTicks = profile.energy_day_ticks;
-      // Replay ticks in time order so each health check sees heart/energy as they were then.
-      for (let count = 0; count < 40000; count++) {
-        const next = Math.min(heartAt + TWO_HOURS, energyAt + HALF_HOUR, healthAt + TWO_HOURS);
-        if (next > nowMs) break;
-        if (energyAt + HALF_HOUR === next) {
-          // Hunger: -5% per daytime hour (06:30-21:30 Vietnam); the pet sleeps at night.
-          energyAt = next;
-          const minutes = vietnamMinutes(new Date(next));
-          if (minutes >= 390 && minutes < 1290 && ++daytimeTicks % 2 === 0) energy = Math.max(0, energy - 5);
-        }
-        if (heartAt + TWO_HOURS === next) {
-          heartAt = next;
-          heart = Math.max(0, heart - 5);
-        }
-        if (healthAt + TWO_HOURS === next) {
-          healthAt = next;
-          health = nextHealth(health, heart, energy);
-        }
-      }
-      // Level always follows EXP (progression.js), even after manual database edits.
-      const level = levelForExp(profile.exp);
-      this.run(`UPDATE game_profiles SET heart=?,heart_updated_at=?,energy=?,energy_updated_at=?,
-        energy_day_ticks=?,health=?,health_updated_at=?,level=? WHERE child_id=?`,
-      heart, new Date(heartAt).toISOString(), energy, new Date(energyAt).toISOString(),
-      daytimeTicks, health, new Date(healthAt).toISOString(), level, childId);
-      return {
-        exp: profile.exp, level, form: animalForm(level), stage: petStage(level),
-        heart, energy, health, gold: profile.gold, streak: profile.streak,
-      };
-    });
-  }
-
-  // Parent override from the admin page. Settles elapsed decay first, then restarts the
-  // timer of each edited stat so the new value is not immediately decayed.
-  updatePet(childId, fields) {
-    this.pet(childId);
-    this.transaction(() => {
-      const now = this.timestamp();
-      const sets = [];
-      const values = [];
-      for (const stat of ['heart', 'energy', 'health']) {
-        if (fields[stat] === undefined) continue;
-        sets.push(`${stat}=?`, `${stat}_updated_at=?`);
-        values.push(fields[stat], now);
-        if (stat === 'energy') sets.push('energy_day_ticks=0');
-      }
-      if (fields.gold !== undefined) {
-        sets.push('gold=?');
-        values.push(fields.gold);
-      }
-      if (fields.exp !== undefined) {
-        sets.push('exp=?', 'level=?');
-        values.push(fields.exp, levelForExp(fields.exp));
-      }
-      if (sets.length) this.run(`UPDATE game_profiles SET ${sets.join(',')} WHERE child_id=?`, ...values, childId);
-    });
-    return this.pet(childId);
-  }
-
-  interact(childId, action) {
-    const effect = INTERACTIONS[action];
-    if (!effect) throw new HttpError(400, 'Hành động tương tác không hợp lệ.');
-    this.pet(childId);
-    this.transaction(() => {
-      const profile = this.get('SELECT gold,exp FROM game_profiles WHERE child_id=?', childId);
-      if (profile.gold < effect.cost) throw new HttpError(409, 'Bé chưa đủ vàng để thực hiện hành động này.');
-      const exp = profile.exp + effect.exp;
-      this.run(`UPDATE game_profiles SET gold=gold-?,heart=MIN(100,MAX(0,heart+?)),
-        energy=MIN(100,MAX(0,energy+?)),health=MIN(100,MAX(0,health+?)),exp=?,level=? WHERE child_id=?`,
-      effect.cost, effect.heart, effect.energy, effect.health, exp, levelForExp(exp), childId);
-    });
-    return this.pet(childId);
   }
 
   resolveChild(identifier) {
@@ -676,7 +482,6 @@ export class Store {
       date: selectedDate, timezone: 'Asia/Ho_Chi_Minh', week_start: start,
       children: this.all(`SELECT * FROM children ${includeInactive ? '' : 'WHERE active=1'} ORDER BY id`).map(child => ({
         ...child, balance: this.balance(child.id),
-        pet: this.pet(child.id),
         farm: this.farm(child.id),
         awaiting_approval: this.get(`SELECT COALESCE(SUM(stars),0) AS total FROM tasks
           WHERE child_id=? AND completed=1 AND deleted=0 AND approved_at IS NULL`, child.id).total,
@@ -687,31 +492,4 @@ export class Store {
   }
 
   close() { this.db.close(); }
-}
-
-const HALF_HOUR = 30 * 60 * 1000;
-const TWO_HOURS = 2 * 60 * 60 * 1000;
-
-// Button effects (requirement.md): energy is hunger/fullness, so PLAY makes the pet a bit hungry.
-// `exp` is a small reward for caring for the pet (a 1-star task is worth EXP_PER_STAR = 100).
-export const INTERACTION_EXP = 10;
-const INTERACTIONS = {
-  FEED: { cost: 10, energy: 30, heart: 5, health: 0, exp: INTERACTION_EXP },
-  PLAY: { cost: 10, energy: -5, heart: 15, health: 0, exp: INTERACTION_EXP },
-  HEAL: { cost: 15, energy: 0, heart: 0, health: 30, exp: INTERACTION_EXP },
-};
-
-function vietnamMinutes(at) {
-  const parts = vietnamClockFormatter.formatToParts(at);
-  return Number(parts.find(part => part.type === 'hour').value) % 24 * 60
-    + Number(parts.find(part => part.type === 'minute').value);
-}
-
-// Every 2 hours: starving -10%, very unhappy -5% (stacking); well fed and happy recovers +2%.
-function nextHealth(health, heart, energy) {
-  let change = 0;
-  if (energy < 15) change -= 10;
-  if (heart < 15) change -= 5;
-  if (!change && energy >= 50 && heart >= 50) change = 2;
-  return Math.min(100, Math.max(0, health + change));
 }

@@ -3,8 +3,7 @@ import { createHash, randomBytes, scryptSync, timingSafeEqual } from 'node:crypt
 import { fileURLToPath } from 'node:url';
 import { APPROVED_TASK_LOCKED, HttpError } from './store.js';
 import { addDays, validDate } from './time.js';
-import { animalSpriteUrl, petState, renderActivityScreen, renderMainScreen, renderPricesScreen, renderSeedsScreen,
-  renderTaskScreen } from './render.js';
+import { renderMainScreen, renderPricesScreen, renderSeedsScreen, renderTaskScreen } from './render.js';
 
 const hash = value => createHash('sha256').update(value).digest('hex');
 const equal = (a, b) => timingSafeEqual(createHash('sha256').update(a).digest(), createHash('sha256').update(b).digest());
@@ -168,12 +167,8 @@ export function createApp({ store, parentPassword, deviceApiKey, cookieSecure = 
       image_url: `${imageBaseUrl(req)}${rendered.image}`,
       hotspots: rendered.hotspots,
       screen_url: rendered.screen_url,
-      // Short-lived screens (pet reactions) ask the device to refresh sooner than usual.
+      // Short-lived screens (farm notices) ask the device to refresh sooner than usual.
       ...(rendered.refresh_after_ms ? { refresh_after_ms: rendered.refresh_after_ms } : {}),
-      // Pet animation frames, drawn by the device over image_url (frame 0 is already in it).
-      ...(rendered.animations?.length ? { animations: rendered.animations.map(animation => ({
-        ...animation, frames: animation.frames.map(frame => `${imageBaseUrl(req)}${frame}`),
-      })) } : {}),
       ...data,
     });
   };
@@ -196,7 +191,7 @@ export function createApp({ store, parentPassword, deviceApiKey, cookieSecure = 
     const rendered = await renderMainScreen(dashboard.children, dashboard.date);
     screenResponse(req, res, 'MAIN_SCREEN', rendered, {
       date: dashboard.date, children: dashboard.children.map(child => ({
-        id: child.id, name: child.name, pet: child.pet,
+        id: child.id, name: child.name,
       })),
     });
   });
@@ -250,26 +245,6 @@ export function createApp({ store, parentPassword, deviceApiKey, cookieSecure = 
     const { notice } = store.farmAction(child.id,
       { slot: req.body.slot, action: req.body.action, crop: req.body.crop });
     await farmMainScreen(req, res, child, notice);
-  });
-  app.post('/api/v1/action/interact', async (req, res) => {
-    const child = store.resolveChild(req.body.child);
-    const action = text(req.body.action ?? req.body.act, 'Hành động', 16).toUpperCase();
-    const before = store.pet(child.id);
-    const pet = store.interact(child.id, action);
-    const dashboard = store.snapshot(false);
-    // The left/right half of the main screen decides which animal set the pet uses.
-    const slot = Math.min(1, Math.max(0, dashboard.children.findIndex(item => item.id === child.id)));
-    const rendered = await renderActivityScreen({ ...child, pet }, slot, action, pet.exp - before.exp);
-    screenResponse(req, res, 'ACTIVITY_SCREEN', rendered, {
-      child: { id: child.id, name: child.name }, pet, date: dashboard.date, scene: rendered.scene,
-      screen: {
-        screen_type: 'ACTIVITY_SCREEN',
-        image_url: `${imageBaseUrl(req)}${rendered.image}`,
-        hotspots: rendered.hotspots,
-        screen_url: rendered.screen_url,
-        refresh_after_ms: rendered.refresh_after_ms,
-      },
-    });
   });
   // complete-task marks a task done (waiting for a parent's approval); uncomplete-task undoes it.
   // An approved task cannot be unchecked from the device (409 from store.editTask).
@@ -333,14 +308,7 @@ export function createApp({ store, parentPassword, deviceApiKey, cookieSecure = 
   });
   app.get('/api/dashboard', (req, res) => {
     const snapshot = store.snapshot(true);
-    // The ESP32 shows the first two active children: left uses kid0's animal, right uses kid1's.
-    const slots = snapshot.children.filter(child => child.active).slice(0, 2).map(child => child.id);
-    const children = snapshot.children.map(child => {
-      const state = petState(child.pet);
-      const slot = slots.indexOf(child.id);
-      return { ...child, pet: { ...child.pet, state, sprite: slot < 0 ? null
-        : animalSpriteUrl(slot, child.pet.level, state) ?? null } };
-    });
+    const { children } = snapshot;
     res.json({
       ...snapshot, children, all_children: children,
       all_rewards: store.all('SELECT * FROM rewards ORDER BY id'),
@@ -360,18 +328,6 @@ export function createApp({ store, parentPassword, deviceApiKey, cookieSecure = 
       text(req.body.name, 'Tên trẻ', 80), flag(req.body.active), childId);
     store.maintain();
     res.json(store.child(childId));
-  });
-  app.put('/api/children/:id/pet', (req, res) => {
-    const childId = id(req.params.id);
-    store.child(childId);
-    const limits = { heart: [0, 100, 'Tim'], energy: [0, 100, 'Năng lượng'], health: [0, 100, 'Sức khỏe'],
-      gold: [-1000000, 1000000, 'Vàng'], exp: [0, 10000000, 'EXP'] };
-    const fields = {};
-    for (const [key, [min, max, name]] of Object.entries(limits)) {
-      if (req.body[key] !== undefined) fields[key] = integer(req.body[key], name, min, max);
-    }
-    if (!Object.keys(fields).length) throw new HttpError(400, 'Không có chỉ số thú cưng hợp lệ để cập nhật.');
-    res.json(store.updatePet(childId, fields));
   });
   app.get('/api/children/:id/templates', (req, res) => {
     const childId = id(req.params.id);

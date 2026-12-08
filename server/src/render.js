@@ -1,11 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, readFile, writeFile, rename, unlink, readdir } from 'node:fs/promises';
+import { mkdir, writeFile, rename, unlink, readdir } from 'node:fs/promises';
 import { existsSync, lstatSync, unlinkSync } from 'node:fs';
-import { dirname, join, relative, sep } from 'node:path';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import sharp from 'sharp';
-import { pickPetQuote } from './pet-quotes.js';
-import { animalForm } from './progression.js';
 import { renderScene } from './scene.js';
 import { FONT_SIZE, FONT_SIZE_SMALL, gameText, loadFonts, textBaseline } from './fonts.js';
 import { localDate, weekday } from './time.js';
@@ -18,8 +16,6 @@ const renderDirectory = join(serverDirectory, 'static', 'renders');
 export const RENDER_RETENTION_MS = 24 * 60 * 60 * 1000;
 const width = 480;
 const height = 320;
-const spriteJobs = new Map();
-let defaultAssetsJob;
 
 export async function cleanupRenderedImages(directory = renderDirectory, now = Date.now()) {
   let entries;
@@ -43,159 +39,11 @@ export async function cleanupRenderedImages(directory = renderDirectory, now = D
   return deleted;
 }
 
-const escapeXml = value => String(value ?? '').replace(/[&<>"']/g, character => ({
-  '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;',
-})[character]);
 
-export async function get_pet_sprite(stage, state, petType = 'bonba') {
-  const stages = new Set(['egg', 'baby', 'adult', 'ultimate']);
-  const states = new Set(['happy', 'sad', 'sleep']);
-  const safeType = /^[a-z0-9_-]+$/i.test(petType) ? petType : 'bonba';
-  const safeStage = stages.has(stage) ? stage : 'egg';
-  const safeState = states.has(state) ? state : 'happy';
-  const path = join(serverDirectory, 'static', 'assets', 'pets', safeType,
-    `${safeStage}_${safeState}.png`);
-  if (existsSync(path)) return path;
-  if (!spriteJobs.has(path)) {
-    spriteJobs.set(path, createPixelSprite(safeStage, safeState, path)
-      .finally(() => spriteJobs.delete(path)));
-  }
-  await spriteJobs.get(path);
-  return path;
-}
-
-async function createPixelSprite(stage, state, path) {
-  const rows = {
-    egg: ['00011100', '00111110', '01111111', '01111111', '01111111', '00111110', '00011100'],
-    baby: ['00100100', '01111110', '11111111', '11111111', '11111111', '01111110', '00111100'],
-    adult: ['10000001', '11000011', '11111111', '11111111', '11111111', '01111110', '00111100'],
-    ultimate: ['10100101', '11111111', '11111111', '11111111', '11111111', '01111110', '00111100'],
-  }[stage];
-  const fill = { egg: '#ffda82', baby: '#9de2d1', adult: '#a8c7ff', ultimate: '#d4adff' }[stage];
-  const shade = { egg: '#f4a941', baby: '#43aa91', adult: '#6485db', ultimate: '#9d68d1' }[stage];
-  let pixels = '';
-  rows.forEach((row, rowIndex) => {
-    [...row].forEach((value, columnIndex) => {
-      if (value === '1') pixels += `<rect x="${18 + columnIndex * 8}" y="${20 + rowIndex * 8}" width="8" height="8" fill="${fill}" stroke="${shade}" stroke-width="1"/>`;
-    });
-  });
-  const face = state === 'sleep'
-    ? '<rect x="34" y="46" width="8" height="3" fill="#413951"/><rect x="58" y="46" width="8" height="3" fill="#413951"/>'
-    : '<rect x="36" y="45" width="5" height="7" fill="#413951"/><rect x="59" y="45" width="5" height="7" fill="#413951"/>';
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100" shape-rendering="crispEdges">
-    ${pixels}<rect x="27" y="53" width="8" height="5" fill="#ff9e9e"/><rect x="65" y="53" width="8" height="5" fill="#ff9e9e"/>
-    ${face}<rect x="47" y="60" width="8" height="3" fill="${state === 'sad' ? '#413951' : '#413951'}"/>
-  </svg>`;
-  await mkdir(dirname(path), { recursive: true });
-  const temporary = `${path}.tmp`;
-  await writeFile(temporary, await sharp(Buffer.from(svg)).png().toBuffer());
-  await rename(temporary, path);
-}
-
-// Pet state priority from requirement.md: first matching row wins.
-const PET_STATE_RULES = [
-  ['sick', (pet, night) => pet.health < 30],
-  ['sleep', (pet, night) => night],
-  ['starving', pet => pet.energy < 15],
-  ['hungry', pet => pet.energy < 35],
-  ['sad', pet => pet.heart < 30],
-  ['bored', pet => pet.heart < 55],
-  ['ecstatic', pet => Math.min(pet.heart, pet.energy, pet.health) >= 85],
-  ['happy', pet => Math.min(pet.heart, pet.energy, pet.health) >= 60],
-];
-export const REACTION_STATES = { FEED: 'eating', PLAY: 'playing', HEAL: 'healing' };
 export const JPEG_QUALITY = 80;
 // The firmware's JPEG buffer is 48 KB; busy scenes drop quality until the screen fits.
 export const JPEG_MAX_BYTES = 47 * 1024;
 const FALLBACK_QUALITIES = [JPEG_QUALITY, 74, 68, 60, 50];
-// Pet animation: the device redraws each pet's region with these frame JPEGs in turn.
-export const ANIMATION_INTERVAL_MS = 1000;
-// Must fit the firmware's preallocated frame arena (kFrameArenaBytes in esp32/src/main.cpp).
-export const ANIMATION_BYTES_LIMIT = 40 * 1024;
-const ANIMATION_FRAMES = 3;
-
-function isNightInVietnam(now) {
-  const local = new Date(now.getTime() + 7 * 60 * 60 * 1000);
-  const minutes = local.getUTCHours() * 60 + local.getUTCMinutes();
-  return minutes >= 21 * 60 + 30 || minutes < 6 * 60 + 30;
-}
-
-export function petState(pet, now = new Date()) {
-  const stats = {
-    heart: pet.heart ?? 100, energy: pet.energy ?? 100, health: pet.health ?? 100,
-  };
-  const night = isNightInVietnam(now);
-  return PET_STATE_RULES.find(([, matches]) => matches(stats, night))?.[0] ?? 'normal';
-}
-
-/**
- * Sprite for the child shown in screen slot `slot` (0 = left, 1 = right):
- * static/assets/pets/kid<slot>/animal_lv<NN>_<state>.png, where NN is the animal form (1-20)
- * for the pet level (1-50), see progression.js.
- * Returns undefined when that animal set is missing.
- */
-export function get_animal_sprite(slot, level, state) {
-  const form = animalForm(level);
-  const folder = join(serverDirectory, 'static', 'assets', 'pets', `kid${slot}`);
-  const name = `animal_lv${String(form).padStart(2, '0')}`;
-  return [`${name}_${state}.png`, `${name}_normal.png`, `${name}.png`]
-    .map(file => join(folder, file)).find(path => existsSync(path));
-}
-
-/** Browser URL of the animal sprite (for the admin page), or undefined when the set is missing. */
-export function animalSpriteUrl(slot, level, state) {
-  const path = get_animal_sprite(slot, level, state);
-  if (!path) return undefined;
-  return `/static/${relative(join(serverDirectory, 'static'), path).split(sep).join('/')}`;
-}
-
-/**
- * Sprite files for each animation frame of a pet: [base, base_f1, base_f2], keeping only frames
- * that exist. The legacy bonba sprites have a single frame.
- */
-async function petSpriteFrames(slot, pet, state) {
-  const animal = get_animal_sprite(slot, pet.level, state);
-  if (animal) {
-    const frames = [animal];
-    for (let frame = 1; frame < ANIMATION_FRAMES; frame++) {
-      const path = animal.replace(/\.png$/, `_f${frame}.png`);
-      if (!existsSync(path)) break;
-      frames.push(path);
-    }
-    return frames;
-  }
-  const legacyState = ['sleep', 'sick', 'starving'].includes(state) ? 'sleep'
-    : ['sad', 'bored', 'hungry'].includes(state) ? 'sad' : 'happy';
-  return [await get_pet_sprite(pet.stage, legacyState)];
-}
-
-// Speech bubble in the gap between the level line and the pet's head, tail pointing down.
-function speechBubble(centerX, text) {
-  const textWidth = Math.min(212, Math.ceil([...text].length * 6.6) + 18);
-  const x = Math.round(centerX - textWidth / 2);
-  return `<g>
-    <rect x="${x}" y="66" width="${textWidth}" height="19" rx="9" fill="#fffaf0" stroke="#5f4006" stroke-width="1.5"/>
-    <path d="M${centerX - 5} 84.2 L${centerX} 90 L${centerX + 5} 84.2" fill="#fffaf0" stroke="#5f4006" stroke-width="1.5" stroke-linejoin="round"/>
-    <rect x="${centerX - 4}" y="83" width="8" height="2" fill="#fffaf0"/>
-    <text x="${centerX}" y="79.5" text-anchor="middle" style="font-family:Arial,sans-serif;font-size:12px;font-weight:bold;fill:#3b2a1a">${escapeXml(text)}</text>
-  </g>`;
-}
-
-/**
- * Write text at center of the box in vertical and horizontal alignment
- * @param {*} box The bounding box to center the text within
- * @param {*} text
- * @param {*} options Additional options for text rendering (e.g., font size, color)
- * @returns 
- */
-function centerText(box, text, options = {}) {
-  const { fontSize = 16, color = '#000', fontWeight = 'normal' } = options;
-  const x = box.x + box.width / 2;
-  const y = box.y + box.height / 2 + fontSize / 2;
-  const result = `<text x="${x}" y="${y}" text-anchor="middle" style="fill:${color};font-size:${fontSize}px;font-weight:${fontWeight}">${escapeXml(text)}</text>`;
-  // console.log(result);
-  return result;
-}
 
 // ---------- Farm main screen (spec §6) ----------
 // Composition follows the approved mock (static/assets/farm/gen_farm.mjs, preview_main.png):
@@ -426,101 +274,6 @@ export async function renderMainScreen(children, selectedDate, { now = new Date(
   const noticeShown = Boolean(notice?.text) && children.slice(0, 2).some(child => child.id === notice.childId);
   return { image, hotspots, screen_url: '/api/v1/screen/main',
     ...(noticeShown ? { refresh_after_ms: NOTICE_REFRESH_MS } : {}) };
-}
-
-/**
- * Each animated region is cut from every full-screen frame as small JPEGs the device draws in turn.
- * `targets`: [{ id, region: {x,y,w,h}, frameCount }]; regions with fewer than two distinct frames are skipped.
- */
-async function buildAnimations(screens, targets) {
-  const animations = [];
-  let animationBytes = 0;
-  for (const { id, region, frameCount } of targets) {
-    if (frameCount < 2) continue;
-    let crops;
-    let bytes = Infinity;
-    // Lower the quality until this region's frames fit what is left of the device's frame arena.
-    for (const quality of FALLBACK_QUALITIES) {
-      crops = (await Promise.all(screens.slice(0, frameCount).map(screen =>
-        sharp(screen).extract({ left: region.x, top: region.y, width: region.w, height: region.h })
-          .jpeg({ quality }).toBuffer())))
-        // Drop frames identical to the previous one (e.g. no blink for ^^ eyes); the cycle wraps to frame 0.
-        .filter((crop, frame, all) => frame === 0 || !crop.equals(all[frame - 1]));
-      if (crops.length > 2 && crops.at(-1).equals(crops[0])) crops.pop();
-      bytes = crops.reduce((sum, crop) => sum + crop.length, 0);
-      if (animationBytes + bytes <= ANIMATION_BYTES_LIMIT) break;
-    }
-    if (crops.length < 2 || animationBytes + bytes > ANIMATION_BYTES_LIMIT) continue;   // static pet
-    animationBytes += bytes;
-    animations.push({ id, ...region, interval_ms: ANIMATION_INTERVAL_MS,
-      frames: await Promise.all(crops.map(saveJpeg)) });
-  }
-  return animations;
-}
-
-// Backgrounds come from static/assets/activities/gen_activities.mjs; one is picked at random per interaction.
-export const ACTIVITY_DISPLAY_MS = 10000;
-export const ACTIVITY_SCENES = {
-  FEED: { verb: 'đang ăn', scenes: {
-    picnic: 'buổi dã ngoại', orchard: 'vườn trái cây', kitchen: 'nhà bếp', restaurant: 'nhà hàng',
-    bakery: 'tiệm bánh', nightmarket: 'chợ đêm', campfire: 'lửa trại', strawberry: 'vườn dâu', icecream: 'xe kem', teahouse: 'quán trà',
-  } },
-  PLAY: { verb: 'đang chơi', scenes: {
-    park: 'công viên', ricefield: 'đồng ruộng', funfair: 'khu vui chơi', beach: 'bãi biển',
-    snow: 'tuyết trắng', forest: 'khu rừng', lake: 'hồ nước', soccer: 'sân bóng', lantern: 'hội đèn lồng', waterpark: 'công viên nước', windmill: 'cánh đồng hoa', balloons: 'lễ hội khinh khí cầu',
-  } },
-  HEAL: { verb: 'đang được chăm sóc', scenes: {
-    clinic: 'phòng khám', herbgarden: 'vườn thuốc', spring: 'suối nước nóng',
-    pharmacy: 'hiệu thuốc', greenhouse: 'nhà kính', bath: 'phòng tắm', rainbowhill: 'đồi cầu vồng', nightroom: 'phòng nghỉ', sunroom: 'phòng đầy nắng',
-  } },
-};
-const ACTIVITY_REGION = { x: 152, y: 88, w: 176, h: 176 };
-const ACTIVITY_BACK = { x1: 140, y1: 270, x2: 340, y2: 308 };
-
-/**
- * Full-screen reaction after FEED/PLAY/HEAL: the pet in a random place for that action, with a button
- * back to the main screen. The device also returns by itself after ACTIVITY_DISPLAY_MS (screen_url = main).
- * @param {object} child Child with `pet`; `slot` (0 left, 1 right) picks that child's animal set.
- * @param {string} action FEED | PLAY | HEAL
- * @param {number} expGained EXP earned by this interaction (shown as a badge when > 0)
- * @param {object} [options] `random` picks the scene (tests), `now` seeds the pet quote.
- */
-export async function renderActivityScreen(child, slot, action, expGained,
-  { random = Math.random, now = new Date() } = {}) {
-  const activity = ACTIVITY_SCENES[action];
-  const names = Object.keys(activity.scenes);
-  const scene = names[Math.min(names.length - 1, Math.floor(random() * names.length))];
-  const state = REACTION_STATES[action];
-  const frames = await petSpriteFrames(slot, child.pet, state);
-  const background = await sharp(join(serverDirectory, 'static', 'assets', 'activities',
-    `${action.toLowerCase()}_${scene}.png`)).resize(width, height, { fit: 'fill' }).png().toBuffer();
-  const title = `${child.name} ${activity.verb} ở ${activity.scenes[scene]}`;
-  const backBox = { x: ACTIVITY_BACK.x1, y: ACTIVITY_BACK.y1,
-    width: ACTIVITY_BACK.x2 - ACTIVITY_BACK.x1, height: ACTIVITY_BACK.y2 - ACTIVITY_BACK.y1 };
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">
-    <style>text{font-family:Arial,sans-serif}</style>
-    <rect x="50" y="6" width="380" height="30" rx="12" fill="#3b2a1a" fill-opacity="0.78"/>
-    ${centerText({ x: 50, y: 6, width: 380, height: 30 }, title, { fontSize: 16, color: '#ffffff', fontWeight: 'bold' })}
-    <ellipse cx="240" cy="254" rx="52" ry="8" fill="#000" fill-opacity="0.22"/>
-    <rect x="${backBox.x}" y="${backBox.y}" width="${backBox.width}" height="${backBox.height}" rx="12" fill="#f59e0b" stroke="#fff7e0" stroke-width="2"/>
-    ${centerText(backBox, 'Trở về màn hình chính', { fontSize: 15, color: '#ffffff', fontWeight: 'bold' })}
-    ${expGained > 0 ? `<rect x="396" y="44" width="76" height="22" rx="11" fill="#facc00" stroke="#5f4006" stroke-width="1.5"/>
-    ${centerText({ x: 396, y: 44, width: 76, height: 22 }, `+${expGained} EXP`, { fontSize: 13, color: '#3b2a1a', fontWeight: 'bold' })}` : ''}
-  </svg>`;
-  const overlay = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">${
-    speechBubble(240, pickPetQuote(state, child.id, now))}</svg>`;
-  const base = await sharp(background).composite([{ input: Buffer.from(svg) }]).png().toBuffer();
-  const screens = [];
-  for (const frame of frames) {
-    screens.push(await composeScreen(base, [{ input: frame, left: 160, top: 96, width: 160, height: 160 }], overlay));
-  }
-  const image = await saveJpeg(await jpegWithin(JPEG_MAX_BYTES, quality => sharp(screens[0]).jpeg({ quality })));
-  const animations = await buildAnimations(screens,
-    [{ id: `PET_${child.id}`, region: ACTIVITY_REGION, frameCount: frames.length }]);
-  return {
-    image, animations, scene, screen_url: '/api/v1/screen/main', refresh_after_ms: ACTIVITY_DISPLAY_MS,
-    hotspots: [{ id: 'BTN_BACK_HOME', ...ACTIVITY_BACK, api: '/api/v1/screen/main', method: 'GET' }],
-  };
 }
 
 // ---------- Panel screens: seeds, prices, tasks (spec §6) ----------
@@ -754,19 +507,6 @@ async function jpegWithin(maxBytes, encode) {
     if (buffer.length <= maxBytes) break;
   }
   return buffer;
-}
-
-/** Composite sprites (scaled with nearest neighbour) and an SVG overlay onto a base image. */
-async function composeScreen(base, sprites, overlaySvg) {
-  const composites = await Promise.all(sprites.map(async sprite => ({
-    input: sprite.width && sprite.height
-      ? await sharp(await readFile(sprite.input))
-        .resize(sprite.width, sprite.height, { kernel: 'nearest' }).png().toBuffer()
-      : await readFile(sprite.input),
-    left: sprite.left, top: sprite.top,
-  })));
-  if (overlaySvg) composites.push({ input: Buffer.from(overlaySvg), left: 0, top: 0 });
-  return sharp(base).composite(composites).png({ compressionLevel: 0 }).toBuffer();
 }
 
 /** Store a JPEG under a content-hash name, so identical content reuses the same URL. */

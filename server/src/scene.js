@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import sharp from 'sharp';
 
-// Pixel-art scene behind each pet (main screen). Drawn at half resolution and scaled x2.
+// Pixel-art sky scene behind each garden (main screen). Drawn at half resolution and scaled x2.
 // It follows Vietnam time (sky, sun/moon, light) and adds seeded randomness: the weather
 // changes per day, visitors (birds, butterflies, fireflies, shooting stars) per 10 minutes.
 // Same inputs give the same picture, so the device can skip unchanged screens.
@@ -82,7 +82,7 @@ function vietnamMinutes(now) {
   return { minutes: local.getUTCHours() * 60 + local.getUTCMinutes(), date: local.toISOString().slice(0, 10) };
 }
 
-/** Weather for a day, shared by both pets (they live in the same house). */
+/** Weather for a day, shared by both gardens. */
 export function sceneWeather(date) {
   const roll = rng(`weather:${date}`)();
   return roll < 0.55 ? 'sunny' : roll < 0.8 ? 'cloudy' : roll < 0.93 ? 'rainy' : 'rainbow';
@@ -200,7 +200,7 @@ function drawMeadowProps(px, light, random) {
     px.set(x, y + 1, shade([60, 140, 60], light));
     px.set(x, y, shade(petals[Math.floor(random() * petals.length)], light));
   }
-  // Bush on the left, mushroom on the right (the pet stands in the middle).
+  // Bush on the left, mushroom on the right (the plots sit in the middle).
   const bush = shade([60, 140, 74], light);
   px.disc(7, HORIZON + 2, 5, bush);
   px.disc(12, HORIZON + 3, 4, bush);

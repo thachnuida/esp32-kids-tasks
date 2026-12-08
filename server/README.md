@@ -169,27 +169,18 @@ sau khi thiết bị kết nối lại. Khi lỗi mạng, không tự coi cập 
 ## API game và màn hình server-driven
 
 Các endpoint game dùng cùng `Authorization: Bearer <DEVICE_API_KEY>`. Chúng
-dùng chung trẻ/công việc với hệ thống quản lý hiện có; EXP, level, tim, năng
-lượng, vàng game và streak được lưu riêng, không thay đổi số dư sao tuần.
+dùng chung trẻ/công việc với hệ thống quản lý hiện có. Trò chơi thú cưng (EXP, vàng, tim) đã được thay bằng nông trại mini.
 
 | Method | Đường dẫn | Ý nghĩa |
 |---|---|---|
 | GET | `/api/v1/screen/main` | Tạo JPEG màn hình chính chia đôi cho tối đa hai trẻ và hotspots tương tác |
 | GET | `/api/v1/screen/tasks?child=1&date=YYYY-MM-DD` | Tạo lưới công việc 2×4; `date=prev`/`next` nhận `from=YYYY-MM-DD` |
-| POST | `/api/v1/action/interact` | `{ "child": "AN", "action": "FEED" }`; chấp nhận `FEED`, `PLAY`, `HEAL`; mỗi lần cộng 10 EXP và trả `ACTIVITY_SCREEN` (nền ngẫu nhiên, nút về trang chủ, tự quay về sau 10 giây) |
-| POST | `/api/v1/action/complete-task` | `{ "child": "AN", "task_id": 42 }`; hoàn thành task, cộng phần thưởng khi chuyển trạng thái |
-| POST | `/api/v1/action/uncomplete-task` | Cùng body như complete; bỏ hoàn thành và thu hồi EXP/vàng đã thưởng |
+| POST | `/api/v1/action/complete-task` | `{ "child": "AN", "task_id": 42 }`; đánh dấu hoàn thành, chờ ba mẹ duyệt |
+| POST | `/api/v1/action/uncomplete-task` | Cùng body như complete; bỏ hoàn thành (không được với việc đã duyệt) |
 | GET | `/static/renders/<file>.jpg` | Ảnh JPEG được tạo cho screen response |
 
 Screen JSON chứa `screen_type`, `image_url` tuyệt đối, `hotspots` theo tọa độ
-480×320 và thông tin trẻ/ngày. Các sprite 100×100 PNG được tạo local theo
-`static/assets/pets/bonba/{stage}_{state}.png` khi cần; có đủ stage egg/baby/
-adult/ultimate và state happy/sad/sleep. Render sử dụng sprite local và lưu ảnh
-JPEG theo hash để tránh tạo bản trùng lặp.
-Màn hình chính dùng `static/assets/screens/main.jpg` làm nền, co giãn đủ
-480×320; pet, thông tin, chỉ số và nút động vẫn được vẽ lên trên. Nội dung
-có sẵn trong ảnh nền không bị tự xóa, nên có thể chồng với lớp dữ liệu động.
-Ảnh nền là asset bắt buộc và không thuộc lịch dọn JPEG render.
+480×320 và thông tin trẻ/ngày. Ảnh được dựng từ asset nông trại trong `static/assets/farm/` và lưu JPEG theo hash để tránh tạo bản trùng lặp.
 Server chạy lịch dọn ảnh mỗi 24 giờ kể từ lúc khởi động, chỉ xóa JPEG
 `screen_<hash>.jpg` trong `static/renders/` có thời gian sửa đổi cũ ít nhất
 24 giờ. Ảnh vừa render lại được giữ thêm ít nhất 24 giờ; không xóa sprite PNG,
@@ -225,8 +216,8 @@ Hotspot không còn trường `action` dạng tên lệnh. Thay vào đó, serve
 ESP32 và emulator chỉ thực thi request rồi hiển thị screen JSON/JPEG trả về,
 không ánh xạ tên nút/action hay tự dựng URL chuyển ngày. Trường `taskId`
 chỉ dùng để vẽ tick tạm ngay khi chạm, không dùng để tạo request.
-`action` bên trong body của API interact vẫn là dữ liệu nghiệp vụ do backend
-xử lý; client gửi nguyên body, không phân tích FEED/PLAY/HEAL.
+`action` bên trong body của API farm là dữ liệu nghiệp vụ do backend xử lý;
+client gửi nguyên body.
 
 Cả GET và POST thành công đều trả `screen_type`, `image_url`, `hotspots`,
 `screen_url` ở cấp cao nhất. `screen_url` là GET URL để làm mới đúng màn
@@ -241,22 +232,6 @@ gửi API key tới URL ngoài. Mỗi màn hình tối đa 12 hotspots (lưới 
 nhau**, sau đó tải lại `/emulator`; firmware cũ dùng tên action không tương
 thích hotspots mới.
 
-Hoàn thành task lần đầu cộng 100 EXP và ngẫu nhiên 10–20 vàng; phần thưởng
-được lưu cố định cho task. Uncomplete thu hồi đúng EXP/vàng đó; complete lại
-cộng lại đúng số cũ, không random lại. Gửi lặp cùng trạng thái không cộng/trừ
-thêm. Xóa task đã hoàn thành cũng thu hồi phần thưởng. Vàng được phép âm
-nếu bé đã tiêu trước khi thu hồi; không mua đồ khi không đủ vàng. Level/stage
-được tính lại khi EXP tăng hoặc giảm. Áp dụng cho API thiết bị và quản lý.
-Database cũ tự migration để cho phép vàng âm và lưu trạng thái thưởng, giữ
-nguyên số dư/lịch sử cũ; không tự thu hồi các task đã uncomplete trước nâng cấp,
-nhưng lần cập nhật trạng thái tiếp theo sẽ đồng bộ khoản thưởng đã ghi.
-Level tăng mỗi 100
-EXP; stage là egg (level 1), baby (2–4), adult (5–9), ultimate (10+). Feed
-tốn 10 vàng/+10 tim, play 10 vàng/+15 tim, heal 15 vàng/+20 tim; tim tối đa
-100 và game từ chối nếu không đủ vàng. Tim giảm 5 mỗi 2 giờ; năng lượng giảm
-5 mỗi giờ ban ngày và 15 mỗi 30 phút từ 21:30 nếu chưa hoàn thành việc có tên
-“Đi ngủ”. Lúc 06:30, năng lượng nạp 100 nếu việc “Đi ngủ” hôm trước hoàn thành.
-
 ## Firmware ESP32
 
 ### Mô phỏng thiết bị trên web
@@ -269,14 +244,14 @@ Key chỉ giữ trong bộ nhớ của trang, không lưu localStorage/cookie v�
 
 Màn hình canvas 480×320 hiển thị JPEG thật; click/chạm được quy đổi theo
 kích thước hiển thị kể cả trên điện thoại. Có thể bật/tắt viền hotspots,
-mở VIỆC, chuyển ngày, hoàn thành việc, ĂN/CHƠI/Y TẾ và quay về trang chủ.
+mở VIỆC, chuyển ngày, hoàn thành việc, các nút nông trại và quay về trang chủ.
 Thanh công cụ có **Tải lại**, **Trang chủ**, **Ngắt**; phía dưới có log tọa độ,
 hotspot HIT/MISS, request HTTP/thời gian phản hồi và JSON gần nhất.
 Mô phỏng giữ tick xanh trong lúc gửi hoàn thành việc; lỗi được hiển thị rõ
 và bỏ tick tạm. Khi chờ API/JPEG, chạm tiếp bị bỏ qua như trên thiết bị.
 
 **Lưu ý:** đây là client thử API thật, không phải sandbox dữ liệu. Thao tác
-thay đổi task, EXP, vàng và tim trong database hiện tại. Nên dùng database
+thay đổi task, sao và nông trại trong database hiện tại. Nên dùng database
 thử riêng nếu không muốn ảnh hưởng dữ liệu gia đình. Trang không mô phỏng
 phần cứng SPI/calibration, buzzer hay captive portal Wi-Fi.
 

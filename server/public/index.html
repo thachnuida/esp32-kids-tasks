@@ -36,7 +36,6 @@
         <button class="tab active" data-tab="daily">Việc trong ngày</button>
         <button class="tab" data-tab="recurring">Việc cố định</button>
         <button class="tab" data-tab="gifts">Đổi quà</button>
-        <button class="tab" data-tab="pet">Thú cưng</button>
         <button class="tab" data-tab="family">Các con</button>
         <button class="tab" data-tab="history">Lịch sử sao</button>
       </nav>
@@ -86,23 +85,6 @@
           <label>Sao cần đổi<input name="cost" type="number" min="1" max="1000000" value="10" required></label>
           <label class="check"><input name="active" type="checkbox" checked>Cho phép đổi</label>
           <div class="actions"><button class="primary">Lưu quà</button><button type="button" data-reset="reward-form">Hủy sửa</button></div>
-        </form>
-      </section>
-      <section id="pet" class="card tab-panel" hidden>
-        <h2>Thú cưng của <span id="pet-child-name">trẻ đang chọn</span></h2>
-        <div class="pet-view">
-          <img id="pet-sprite" alt="" width="160" height="160" hidden>
-          <div id="pet-summary" class="pet-summary"></div>
-        </div>
-        <p class="note">Trạng thái tự tính từ Tim, Năng lượng (đói/no) và Sức khỏe theo giờ Việt Nam; ban đêm (21:30–06:30) thú cưng ngủ. Sửa chỉ số sẽ áp dụng ngay và bắt đầu tính giảm lại từ lúc lưu.</p>
-        <h3>Chỉnh sửa chỉ số</h3>
-        <form id="pet-form" class="editor">
-          <label>Tim / hạnh phúc (%)<input name="heart" type="number" min="0" max="100" required></label>
-          <label>Năng lượng – no (%)<input name="energy" type="number" min="0" max="100" required></label>
-          <label>Sức khỏe (%)<input name="health" type="number" min="0" max="100" required></label>
-          <label>Vàng<input name="gold" type="number" min="-1000000" max="1000000" required></label>
-          <label>EXP (cấp tự tính, tối đa cấp 50)<input name="exp" type="number" min="0" max="10000000" required></label>
-          <div class="actions"><button class="primary">Lưu chỉ số</button><button type="button" id="pet-reset">Hoàn tác</button></div>
         </form>
       </section>
       <section id="family" class="card tab-panel" hidden>
