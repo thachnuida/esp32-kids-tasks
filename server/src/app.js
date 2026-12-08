@@ -310,7 +310,7 @@ export function createApp({ store, parentPassword, deviceApiKey, cookieSecure = 
     const snapshot = store.snapshot(true);
     const { children } = snapshot;
     res.json({
-      ...snapshot, children, all_children: children,
+      ...snapshot, children, all_children: children, pending_count: store.pendingTasks().length,
       all_rewards: store.all('SELECT * FROM rewards ORDER BY id'),
     });
   });
@@ -370,6 +370,8 @@ export function createApp({ store, parentPassword, deviceApiKey, cookieSecure = 
     if (!Object.keys(data).length) throw new HttpError(400, 'Không có trường cập nhật hợp lệ.');
     res.json(store.editTask(id(req.params.id), data));
   });
+  app.get('/api/farm/settings', (req, res) => res.json(store.farmSettings()));
+  app.put('/api/farm/settings', (req, res) => res.json(store.updateFarmSettings(req.body)));
   app.get('/api/approvals', (req, res) => res.json({ tasks: store.pendingTasks() }));
   app.post('/api/tasks/:id/approve', (req, res) => res.json(store.approveTask(id(req.params.id))));
   app.post('/api/tasks/:id/unapprove', (req, res) => res.json(store.unapproveTask(id(req.params.id))));

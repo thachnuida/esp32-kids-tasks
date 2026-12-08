@@ -833,3 +833,49 @@ test('legacy game tables are dropped on open and ledger balances are unchanged',
     rmSync(folder, { recursive: true });
   }
 });
+
+test('farm settings require auth, validate ranges and apply to new plantings only', async t => {
+  const f = await fixture(t);
+  assert.equal((await f.request('/farm/settings', { auth: false })).status, 401);
+  assert.equal((await f.request('/farm/settings', { method: 'PUT', auth: false, body: { water_cost: 1 } })).status, 401);
+  const settings = (await f.request('/farm/settings')).body;
+  assert.equal(settings.crops.length > 0, true);
+  const childId = await f.child();
+  await f.request('/children/' + childId + '/bonuses', { method: 'POST',
+    body: { amount: 50, reason: 'Thưởng', request_id: 'a'.repeat(32) } });
+  const crop = settings.crops[0];
+  const planted = f.store.farmAction(childId, { slot: 0, action: 'plant', crop: crop.key });
+  assert.ok(planted.notice);
+  const before = f.store.farm(childId).plots[0];
+  const edited = settings.crops.map(c => ({ key: c.key, seed: c.seed + 1, days: c.days, sell: c.sell + 2 }));
+  const saved = await f.request('/farm/settings', { method: 'PUT', body: { water_cost: 3, weekly_cap: 77, crops: edited } });
+  assert.equal(saved.status, 200);
+  assert.equal(saved.body.water_cost, 3);
+  assert.equal(saved.body.weekly_cap, 77);
+  assert.equal(saved.body.crops[0].seed, crop.seed + 1);
+  const after = f.store.farm(childId).plots[0];
+  assert.equal(after.sell, before.sell);
+  assert.equal(after.water_cost, before.water_cost);
+  assert.equal(f.store.farm(childId).water_cost, 3);
+  for (const body of [{ water_cost: 101 }, { water_cost: -1 }, { weekly_cap: 1001 }, { weekly_cap: 1.5 },
+    { crops: [{ key: crop.key, seed: 5, days: 0, sell: 1 }] }, { crops: [{ key: 'nope', seed: 1, days: 1, sell: 1 }] }]) {
+    assert.equal((await f.request('/farm/settings', { method: 'PUT', body })).status, 400);
+  }
+  assert.equal((await f.request('/farm/settings', { method: 'PUT', csrf: false, body: { water_cost: 1 } })).status, 403);
+});
+
+test('dashboard exposes pending_count, awaiting_approval and farm', async t => {
+  const f = await fixture(t);
+  const childId = await f.child();
+  const task = await f.task(childId, 4);
+  assert.equal((await f.request('/dashboard')).body.pending_count, 0);
+  await f.request(`/tasks/${task.id}`, { method: 'PATCH', body: { completed: true } });
+  const pending = (await f.request('/dashboard')).body;
+  assert.equal(pending.pending_count, 1);
+  assert.equal(pending.children[0].awaiting_approval, 4);
+  assert.equal(pending.children[0].farm.plots.length, 3);
+  await f.request(`/tasks/${task.id}/approve`, { method: 'POST', body: {} });
+  const approved = (await f.request('/dashboard')).body;
+  assert.equal(approved.pending_count, 0);
+  assert.equal(approved.children[0].balance, 4);
+});

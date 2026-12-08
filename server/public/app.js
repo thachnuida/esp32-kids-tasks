@@ -5,6 +5,15 @@ let dashboard;
 let tasks = [];
 let templates = [];
 let ledger = [];
+let approvals = [];
+let farmSettings;
+let farmDirty = false;
+const kindLabels = {
+  task: 'Duyệt việc', task_reversal: 'Bỏ duyệt', correction: 'Điều chỉnh', migration: 'Chuyển đổi',
+  farm_seed: 'Mua hạt', farm_water: 'Tưới cây', farm_sell: 'Bán nông sản', bonus: 'Thưởng',
+  redemption: 'Đổi quà', weekly: 'Chốt tuần (cũ)',
+};
+const plotStates = { empty: 'Đất trống', growing: 'Đang lớn', ripe: 'Chín rồi', dead: 'Đã chết' };
 let selectedChild = '';
 let busy = false;
 let loadVersion = 0;
@@ -80,16 +89,61 @@ function formData(form) {
   return data;
 }
 
+function taskState(task) {
+  if (!task.completed) return 'Chưa xong';
+  return task.approved_at ? 'Đã duyệt ⭐' : 'Chờ duyệt ⏳';
+}
+
+function renderApprovals() {
+  const count = dashboard.pending_count ?? approvals.length;
+  $('#pending-badge').textContent = count;
+  $('#pending-badge').hidden = !count;
+  const groups = new Map();
+  for (const task of approvals) {
+    if (!groups.has(task.child_id)) groups.set(task.child_id, { name: task.child_name, tasks: [] });
+    groups.get(task.child_id).tasks.push(task);
+  }
+  $('#approval-list').innerHTML = [...groups].map(([childId, group]) =>
+    `<div class="group-title"><h3>${esc(group.name)}</h3>${action('approve-all', childId, 'Duyệt tất cả')}</div>`
+    + group.tasks.map(task => row(task.title, task.date, action('approve-task', task.id, 'Xác nhận'), `${task.stars} sao`)).join('')).join('')
+    || empty('Không có việc nào đang chờ duyệt.');
+}
+
+function renderFarmForm() {
+  if (!farmSettings) return;
+  $('#farm-crops').innerHTML = farmSettings.crops.map(crop => `<div class="crop-row" data-key="${esc(crop.key)}"><strong>${esc(crop.name)}</strong>`
+    + `<label>Giá hạt<input name="seed" type="number" min="0" max="100" step="1" value="${crop.seed}" required></label>`
+    + `<label>Số ngày lớn<input name="days" type="number" min="1" max="14" step="1" value="${crop.days}" required></label>`
+    + `<label>Giá bán<input name="sell" type="number" min="0" max="1000" step="1" value="${crop.sell}" required></label></div>`).join('');
+  const form = $('#farm-form');
+  form.elements.water_cost.value = farmSettings.water_cost;
+  form.elements.weekly_cap.value = farmSettings.weekly_cap;
+  farmDirty = false;
+}
+
+function renderFarm(child) {
+  $('#farm-child-name').textContent = child?.name ?? 'trẻ đang chọn';
+  const farm = child?.farm;
+  $('#farm-profit').textContent = farm ? `Lời tuần này +${farm.week_profit}/${farm.cap}` : '';
+  $('#plot-list').innerHTML = farm ? farm.plots.map((plot, index) => {
+    const detail = plot.state === 'empty' ? 'Chưa gieo gì'
+      : `${plot.crop_name} · ${plot.state === 'dead' ? 'Đã chết, cần dọn ô đất' : `tưới ${plot.watered}/${plot.days}`}${plot.wilted ? ' · đang héo' : ''}${plot.state === 'growing' && plot.wateredToday ? ' · hôm nay đã tưới' : ''}`;
+    return row(`Ô ${index + 1}`, detail, '', plotStates[plot.state] ?? plot.state);
+  }).join('') : empty('Chọn một bé để xem vườn.');
+}
+
 function render() {
   const child = dashboard.children.find(item => String(item.id) === selectedChild);
   $('#bonus-child-name').textContent = child?.name ?? 'trẻ đang chọn';
   $('#bonus-form').querySelectorAll('input,button').forEach(el => { el.disabled = !selectedChild; });
   const done = tasks.filter(task => task.completed).length;
-  $('#stats').innerHTML = `<div class="stat gold"><strong>${child?.balance ?? '—'}</strong><span>Sao có thể đổi</span></div><div class="stat"><strong>${child?.awaiting_approval ?? '—'}</strong><span>Sao chờ ba mẹ duyệt</span></div><div class="stat"><strong>${done}/${tasks.length}</strong><span>Việc xong ngày đang xem</span></div>`;
+  $('#stats').innerHTML = `<div class="stat gold"><strong>${child?.balance ?? '—'}</strong><span>Sao hiện có</span></div><div class="stat"><strong>${child?.awaiting_approval ?? '—'}</strong><span>Sao chờ duyệt</span></div><div class="stat"><strong>${done}/${tasks.length}</strong><span>Việc xong ngày đang xem</span></div>`;
   $('#daily-date').textContent = $('#day-select').value;
   $('#apply-templates').hidden = !selectedChild || tasks.length !== 0;
-  $('#task-list').innerHTML = tasks.map(task => row(task.title, `${task.time || 'Bất kỳ giờ nào'} · ${task.completed ? 'Đã hoàn thành' : 'Chưa hoàn thành'}`,
-    action('toggle-task', task.id, task.completed ? 'Bỏ hoàn thành' : 'Hoàn thành')
+  $('#task-list').innerHTML = tasks.map(task => row(task.title, `${task.time || 'Bất kỳ giờ nào'} · ${taskState(task)}`,
+    (!task.completed ? action('approve-done', task.id, 'Xong & duyệt')
+      : task.approved_at ? action('unapprove-task', task.id, 'Bỏ duyệt')
+        : action('approve-task', task.id, 'Xác nhận') + action('toggle-task', task.id, 'Bỏ hoàn thành'))
     + action('edit-task', task.id, 'Sửa') + action('delete-task', task.id, 'Xóa', 'class="danger"'),
     `${task.stars} sao`, task.completed ? 'done' : '')).join('') || empty('Chưa có việc. Áp dụng các việc cố định hoặc thêm việc riêng cho ngày này.');
   $('#template-list').innerHTML = templates.map(item => row(item.title,
@@ -100,6 +154,9 @@ function render() {
     + action('edit-reward', item.id, 'Sửa'), `${item.cost} sao`)).join('') || empty('Thêm món quà đầu tiên cho các con.');
   $('#child-list').innerHTML = dashboard.all_children.map(item => row(item.name,
     item.active ? 'Đang hiển thị trên ESP32' : 'Đã ẩn · giữ lại lịch sử', action('edit-child', item.id, 'Sửa'))).join('') || empty('Thêm trẻ để bắt đầu.');
+  renderApprovals();
+  renderFarm(child);
+  if (!farmDirty) renderFarmForm();
   for (const formId of ['task-form', 'template-form']) {
     $(`#${formId}`).querySelectorAll('input,button').forEach(el => { el.disabled = !selectedChild; });
   }
@@ -107,7 +164,7 @@ function render() {
 
 function renderHistory(redemptions) {
   $('#ledger-list').innerHTML = ledger.map(item => row(item.description,
-    new Date(item.created_at).toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' }), '',
+    `${kindLabels[item.kind] ?? item.kind} · ${new Date(item.created_at).toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' })}`, '',
     `${item.amount > 0 ? '+' : ''}${item.amount} sao`)).join('') || empty('Chưa có giao dịch sao.');
   if (redemptions) $('#redemption-list').innerHTML = redemptions.map(item => row(item.title,
     new Date(item.created_at).toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' }), '', `${item.cost} sao`)).join('') || empty('Chưa đổi quà.');
@@ -115,8 +172,10 @@ function renderHistory(redemptions) {
 
 async function load() {
   const version = ++loadVersion;
-  const data = await api('/dashboard');
+  const [data, approvalData, settings] = await Promise.all([api('/dashboard'), api('/approvals'), api('/farm/settings')]);
   if (version !== loadVersion) return;
+  approvals = approvalData.tasks;
+  farmSettings = settings;
   const followToday = !$('#day-select').value || $('#day-select').value === dashboard?.date;
   if (followToday && $('#day-select').value && $('#day-select').value !== data.date) resetForm('task-form');
   dashboard = data;
@@ -137,7 +196,23 @@ async function load() {
     tasks = newTasks;
     templates = newTemplates;
     ledger = history.ledger;
-    $('#more-history').hidden = ledger.length < 100;
+    $('#farm-form').addEventListener('input', () => { farmDirty = true; });
+$('#farm-form').addEventListener('submit', event => {
+  event.preventDefault();
+  const form = event.target;
+  const body = {
+    water_cost: Number(form.elements.water_cost.value), weekly_cap: Number(form.elements.weekly_cap.value),
+    crops: [...form.querySelectorAll('.crop-row')].map(rowEl => ({
+      key: rowEl.dataset.key, seed: Number(rowEl.querySelector('[name=seed]').value),
+      days: Number(rowEl.querySelector('[name=days]').value), sell: Number(rowEl.querySelector('[name=sell]').value),
+    })),
+  };
+  perform(async () => {
+    await api('/farm/settings', 'PUT', body);
+    farmDirty = false;
+  }, 'Đã lưu cài đặt nông trại.');
+});
+$('#more-history').hidden = ledger.length < 100;
     renderHistory(history.redemptions);
   } else {
     tasks = []; templates = []; ledger = [];
@@ -263,7 +338,15 @@ $('#workspace').addEventListener('click', event => {
     editForm(`${type}-form`, items.find(item => item.id === itemId));
     return;
   }
-  if (actionName === 'toggle-task') {
+  if (actionName === 'approve-task') {
+    perform(() => api(`/tasks/${itemId}/approve`, 'POST', {}), 'Đã duyệt, sao đã được cộng.');
+  } else if (actionName === 'unapprove-task') {
+    perform(() => api(`/tasks/${itemId}/unapprove`, 'POST', {}), 'Đã bỏ duyệt, sao đã được trừ lại.');
+  } else if (actionName === 'approve-done') {
+    perform(() => api(`/tasks/${itemId}`, 'PATCH', { completed: true, approve: true }), 'Đã xong và duyệt.');
+  } else if (actionName === 'approve-all') {
+    perform(async () => { await api(`/children/${itemId}/approve-all`, 'POST', {}); }, 'Đã duyệt tất cả việc đang chờ.');
+  } else if (actionName === 'toggle-task') {
     const task = tasks.find(item => item.id === itemId);
     perform(() => api(`/tasks/${itemId}`, 'PATCH', { completed: !task.completed }), 'Đã cập nhật trạng thái.');
   } else if (actionName.startsWith('delete-')) {

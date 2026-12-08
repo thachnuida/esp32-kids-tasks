@@ -33,13 +33,20 @@
         </form>
       </section>
       <nav aria-label="Quản lý">
-        <button class="tab active" data-tab="daily">Việc trong ngày</button>
+        <button class="tab active" data-tab="approvals">Duyệt việc <span id="pending-badge" class="count" hidden></span></button>
+        <button class="tab" data-tab="daily">Việc trong ngày</button>
         <button class="tab" data-tab="recurring">Việc cố định</button>
         <button class="tab" data-tab="gifts">Đổi quà</button>
+        <button class="tab" data-tab="farm">Nông trại</button>
         <button class="tab" data-tab="family">Các con</button>
         <button class="tab" data-tab="history">Lịch sử sao</button>
       </nav>
-      <section id="daily" class="card tab-panel">
+      <section id="approvals" class="card tab-panel">
+        <h2>Duyệt việc</h2>
+        <p class="note">Bé đánh dấu xong thì việc nằm ở đây. Bấm “Xác nhận” để cộng sao vào số sao hiện có.</p>
+        <div id="approval-list"></div>
+      </section>
+      <section id="daily" class="card tab-panel" hidden>
         <h2>Việc trong ngày <span id="daily-date"></span></h2>
         <div id="task-list"></div>
         <button id="apply-templates" class="primary" type="button" hidden>Áp dụng các việc cố định</button>
@@ -76,7 +83,7 @@
         </form>
       </section>
       <section id="gifts" class="card tab-panel" hidden>
-        <h2>Món quà cho sự cố gắng</h2><p>Chỉ sao đã được duyệt mới dùng để đổi quà. Không thể hủy giao dịch đổi quà.</p>
+        <h2>Món quà cho sự cố gắng</h2><p>Dùng sao hiện có để đổi quà. Không thể hủy giao dịch đổi quà.</p>
         <div id="reward-list"></div>
         <h3 id="reward-heading">Thêm quà</h3>
         <form id="reward-form" class="editor">
@@ -86,6 +93,19 @@
           <label class="check"><input name="active" type="checkbox" checked>Cho phép đổi</label>
           <div class="actions"><button class="primary">Lưu quà</button><button type="button" data-reset="reward-form">Hủy sửa</button></div>
         </form>
+      </section>
+      <section id="farm" class="card tab-panel" hidden>
+        <h2>Nông trại</h2>
+        <p class="note">Giá mới chỉ áp dụng cho cây gieo sau khi lưu; cây đang trồng giữ giá lúc gieo.</p>
+        <form id="farm-form" class="farm-form">
+          <div id="farm-crops"></div>
+          <label>Giá tưới (sao)<input name="water_cost" type="number" min="0" max="100" step="1" required></label>
+          <label>Lời tối đa mỗi tuần (sao)<input name="weekly_cap" type="number" min="0" max="1000" step="1" required></label>
+          <div class="actions"><button class="primary">Lưu cài đặt nông trại</button></div>
+        </form>
+        <h3>Vườn của <span id="farm-child-name">trẻ đang chọn</span></h3>
+        <p id="farm-profit" class="note"></p>
+        <div id="plot-list"></div>
       </section>
       <section id="family" class="card tab-panel" hidden>
         <h2>Các con trong gia đình</h2><div id="child-list"></div>
