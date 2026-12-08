@@ -229,6 +229,7 @@ export class Store {
       if (!plot) return 'Ô này trống mà!';
       const view = plotView(plot, today);
       if (action === 'clear') {
+        if (view.state !== 'dead') return 'Chỉ dọn được ô có cây chết.';
         this.run('DELETE FROM farm_plots WHERE child_id=? AND slot=?', childId, slot);
         return 'Đã dọn ô đất.';
       }

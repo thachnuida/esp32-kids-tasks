@@ -7,6 +7,7 @@ import sharp from 'sharp';
 import { renderScene } from './scene.js';
 import { FONT_SIZE, FONT_SIZE_SMALL, gameText, loadFonts, textBaseline } from './fonts.js';
 import { localDate, weekday } from './time.js';
+import { addDays } from './farm.js';
 
 // Register the game font before any SVG text is rendered in this process (see fonts.js).
 await loadFonts();
@@ -467,6 +468,8 @@ export async function renderTaskScreen(child, tasks, selectedDate, { today = loc
     gameText(241, plaqueBaseline, formatScreenDate(selectedDate),
       { fill: selectedDate === today ? '#ffd23f' : '#fff8e6', outline: true }),
   ];
+  // The store refuses device edits outside today-6..today, so such days get no task hotspots.
+  const editable = selectedDate >= addDays(today, -6) && selectedDate <= today;
   const hotspots = [
     { id: 'BTN_PREV_DAY', x1: 70, y1: 6, x2: 132, y2: 48,
       api: `/api/v1/screen/tasks?child=${child.id}&date=prev&from=${selectedDate}`, method: 'GET' },
@@ -488,7 +491,7 @@ export async function renderTaskScreen(child, tasks, selectedDate, { today = loc
     texts.push(gameText(x + 10, baseline, await fitText(task.title, titleWidth),
       { fill: task.approved_at ? '#8a6a44' : BROWN, anchor: 'start' }));
     if (badge) layers.push({ input: farmAsset(badge), left: x + 194, top: y + 4 });
-    if (task.approved_at) continue;   // approved by a parent: locked on the device
+    if (task.approved_at || !editable) continue;   // approved, or outside the device edit window: no tap
     hotspots.push({ id: `TASK_${task.id}`, x1: x, y1: y, x2: x + TASK_CARD.width, y2: y + TASK_CARD.height,
       taskId: task.id, api: task.completed ? '/api/v1/action/uncomplete-task' : '/api/v1/action/complete-task',
       method: 'POST', body: { child: child.id, task_id: task.id, return_screen: 'tasks' } });

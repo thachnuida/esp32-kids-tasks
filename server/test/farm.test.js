@@ -267,3 +267,10 @@ test('plot views carry the planted snapshot for screen labels; snapshot children
   assert.equal(child.farm.plots[0].crop, 'carot');
   assert.equal(child.farm.cap, 10);
 });
+
+test('clear is refused unless the plot is dead', t => {
+  const { store, act } = fixture(t);
+  act({ action: 'plant', crop: 'cai' });
+  assert.equal(act({ action: 'clear', slot: 0 }).notice, 'Chỉ dọn được ô có cây chết.');
+  assert.equal(store.farm(1).plots[0].state, 'growing');
+});

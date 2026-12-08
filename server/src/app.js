@@ -242,6 +242,7 @@ export function createApp({ store, parentPassword, deviceApiKey, cookieSecure = 
   // screen with HTTP 200 so the device can show them; only malformed input is a 400.
   app.post('/api/v1/action/farm', async (req, res) => {
     const child = store.resolveChild(req.body.child);
+    if (!child.active) throw new HttpError(404, 'Không tìm thấy trẻ đang hoạt động.');
     const { notice } = store.farmAction(child.id,
       { slot: req.body.slot, action: req.body.action, crop: req.body.crop });
     await farmMainScreen(req, res, child, notice);

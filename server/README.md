@@ -150,8 +150,12 @@ không chạy lại). Trên máy chủ thật, làm theo thứ tự:
    cộng vào sổ sao (kind `migration`, “Chuyển sang duyệt ngay”); việc của các
    tuần đã chốt chỉ đánh dấu đã duyệt, không cộng lại. Bảng `settlements` và các
    bảng game thú cưng bị xóa; vàng, EXP, cấp và chỉ số thú **không** quy đổi ra sao.
-4. Kiểm tra `GET /api/dashboard` (hoặc tab Các con) so với bản sao lưu:
-   **số dư mới = số dư cũ + sao chờ cũ** (`pending_stars` của bản cũ). Nếu lệch,
+4. Kiểm tra số dư mới (`GET /api/dashboard` hoặc tab Các con) so với bản sao lưu.
+   Chạy trên **DB sao lưu**:
+   `SELECT child_id, SUM(stars) FROM tasks t WHERE completed=1 AND deleted=0 AND NOT EXISTS (SELECT 1 FROM settlements s WHERE s.child_id=t.child_id AND t.date>=s.week_start AND t.date<date(s.week_start,'+7 days')) GROUP BY child_id`
+   Số dư mới mong đợi = số dư cũ + tổng này của từng trẻ; con số đó cũng chính là
+   dòng sổ sao `migration` của trẻ. (Không dùng `pending_stars` cũ: nó lệch khi có
+   tuần trước chưa từng chốt hoặc việc xếp ngày muộn hơn trong tuần.) Nếu lệch,
    dừng server và phục hồi từ thư mục sao lưu.
 
 Sau khi nâng cấp cần **nạp lại firmware** nếu firmware cũ dùng tên action cũ

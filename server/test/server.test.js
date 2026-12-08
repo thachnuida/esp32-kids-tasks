@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { Store } from '../src/store.js';
 import { createApp } from '../src/app.js';
+import { addDays } from '../src/farm.js';
 import { localDate, nextMidnight, validDate, weekStart } from '../src/time.js';
 import sharp from 'sharp';
 import { pricesScreenSvg, taskScreenBadges } from '../src/render.js';
@@ -518,6 +519,110 @@ test('legacy settlement data migrates once', () => {
     store?.close();
     rmSync(folder, { recursive: true });
   }
+});
+
+test('real legacy schema (no approved_at) upgrades once with exact balances', () => {
+  const folder = mkdtempSync(join(tmpdir(), 'bonba-test-'));
+  const filename = join(folder, 'state.sqlite');
+  const clock = () => new Date('2026-10-22T01:00:00Z');
+  let store;
+  try {
+    const raw = new DatabaseSync(filename);
+    raw.exec(`
+      CREATE TABLE children (
+        id INTEGER PRIMARY KEY, name TEXT NOT NULL,
+        active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0,1))
+      );
+      CREATE TABLE tasks (
+        id INTEGER PRIMARY KEY, child_id INTEGER NOT NULL REFERENCES children(id),
+        date TEXT NOT NULL, template_id INTEGER,
+        title TEXT NOT NULL, stars INTEGER NOT NULL CHECK(stars BETWEEN 0 AND 1000),
+        time TEXT NOT NULL DEFAULT '', completed INTEGER NOT NULL DEFAULT 0 CHECK(completed IN (0,1)),
+        deleted INTEGER NOT NULL DEFAULT 0 CHECK(deleted IN (0,1)),
+        completed_at TEXT, updated_at TEXT NOT NULL
+      );
+      CREATE TABLE settlements (
+        child_id INTEGER NOT NULL REFERENCES children(id), week_start TEXT NOT NULL,
+        created_at TEXT NOT NULL, PRIMARY KEY(child_id,week_start)
+      );
+      CREATE TABLE ledger (
+        id INTEGER PRIMARY KEY, child_id INTEGER NOT NULL REFERENCES children(id),
+        amount INTEGER NOT NULL, kind TEXT NOT NULL, description TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      CREATE TABLE game_profiles (
+        child_id INTEGER PRIMARY KEY REFERENCES children(id) ON DELETE CASCADE,
+        exp INTEGER NOT NULL DEFAULT 0, level INTEGER NOT NULL DEFAULT 1,
+        heart INTEGER NOT NULL DEFAULT 100, energy INTEGER NOT NULL DEFAULT 100,
+        gold INTEGER NOT NULL DEFAULT 0, streak INTEGER NOT NULL DEFAULT 0, last_streak_date TEXT,
+        heart_updated_at TEXT NOT NULL, energy_updated_at TEXT NOT NULL,
+        energy_day_ticks INTEGER NOT NULL DEFAULT 0,
+        health INTEGER NOT NULL DEFAULT 100, health_updated_at TEXT
+      );
+      CREATE TABLE game_task_rewards (
+        task_id INTEGER PRIMARY KEY REFERENCES tasks(id),
+        child_id INTEGER NOT NULL REFERENCES children(id),
+        exp INTEGER NOT NULL, gold INTEGER NOT NULL, created_at TEXT NOT NULL,
+        active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0,1))
+      );
+      INSERT INTO children(id,name) VALUES (1,'An'),(2,'Bình');
+      INSERT INTO tasks(id,child_id,date,title,stars,completed,completed_at,updated_at) VALUES
+        (1,1,'2026-10-14','Tuần đã chốt',6,1,'2026-10-14T10:00:00Z','2026-10-14T10:00:00Z'),
+        (2,1,'2026-10-05','Tuần cũ chưa chốt',3,1,'2026-10-05T10:00:00Z','2026-10-05T10:00:00Z'),
+        (3,1,'2026-10-21','Tuần này',4,1,'2026-10-21T10:00:00Z','2026-10-21T10:00:00Z'),
+        (4,1,'2026-10-23','Cuối tuần này',2,1,'2026-10-21T10:00:00Z','2026-10-21T10:00:00Z'),
+        (5,1,'2026-10-20','Chưa xong',5,0,NULL,'2026-10-20T10:00:00Z');
+      INSERT INTO settlements VALUES (1,'2026-10-12','2026-10-19T00:00:00Z');
+      INSERT INTO ledger(child_id,amount,kind,description,created_at) VALUES
+        (1,6,'weekly','Chốt sao tuần 2026-10-12','2026-10-19T00:00:00Z'),
+        (1,-2,'correction','Điều chỉnh','2026-10-20T00:00:00Z');
+      INSERT INTO game_profiles(child_id,exp,gold,heart_updated_at,energy_updated_at)
+        VALUES (1,500,77,'2026-10-20T00:00:00Z','2026-10-20T00:00:00Z');
+      INSERT INTO game_task_rewards VALUES (1,1,100,15,'2026-10-14T10:00:00Z',1);`);
+    raw.close();
+    store = new Store(filename, clock);
+    assert.equal(store.balance(1), 4 + 3 + 4 + 2);
+    assert.equal(store.balance(2), 0);
+    const rows = store.all("SELECT child_id,amount FROM ledger WHERE kind='migration'");
+    assert.deepEqual(rows.map(r => ({ ...r })), [{ child_id: 1, amount: 9 }]);
+    assert.equal(store.get('SELECT COUNT(*) AS n FROM tasks WHERE completed=1 AND approved_at IS NULL').n, 0);
+    assert.equal(store.get('SELECT approved_at FROM tasks WHERE id=5').approved_at, null);
+    assert.equal(store.get("SELECT COUNT(*) AS n FROM sqlite_master WHERE name IN ('settlements','game_profiles','game_task_rewards')").n, 0);
+    const ledgerCount = store.get('SELECT COUNT(*) AS n FROM ledger').n;
+    store.close();
+    store = new Store(filename, clock);
+    assert.equal(store.balance(1), 13);
+    assert.equal(store.get('SELECT COUNT(*) AS n FROM ledger').n, ledgerCount);
+  } finally {
+    store?.close();
+    rmSync(folder, { recursive: true });
+  }
+});
+
+test('task screen offers no task hotspots outside the device edit window', async t => {
+  const f = await fixture(t);
+  const childId = await f.child();
+  const today = f.store.today();
+  const old = addDays(today, -8);
+  await f.task(childId, 2, old);
+  await f.task(childId, 2, today);
+  await f.task(childId, 2, addDays(today, -6));
+  const hot = async date => (await f.request(`/v1/screen/tasks?child=${childId}&date=${date}`,
+    { device: true, auth: false })).body.hotspots;
+  assert.equal((await hot(old)).filter(h => h.taskId).length, 0);
+  assert.deepEqual((await hot(old)).map(h => h.id), ['BTN_PREV_DAY', 'BTN_NEXT_DAY', 'BTN_BACK_HOME']);
+  assert.equal((await hot(today)).filter(h => h.taskId).length, 1);
+  assert.equal((await hot(addDays(today, -6))).filter(h => h.taskId).length, 1, 'the oldest editable day keeps its hotspot');
+});
+
+test('farm action requires an active child', async t => {
+  const f = await fixture(t);
+  const childId = await f.child();
+  await f.request(`/children/${childId}`, { method: 'PUT', body: { name: 'An', active: false } });
+  const res = await f.request('/v1/action/farm', { method: 'POST', device: true, auth: false,
+    body: { child: childId, slot: 0, action: 'clear' } });
+  assert.equal(res.status, 404);
+  assert.equal(res.body.error ?? res.body.message, 'Không tìm thấy trẻ đang hoạt động.');
 });
 
 test('login throttling, cookie attributes and static UI headers', async t => {
