@@ -3,7 +3,7 @@
 Node.js 24+, Express 5, SQLite (`node:sqlite`), raw SQL với parameter binding;
 không ORM, không cần cài dịch vụ cơ sở dữ liệu riêng. Giao diện web tiếng Việt
 được server phục vụ trực tiếp. Firmware ESP32 là thin client: server tính logic
-game, render JPEG 480×320 và trả hotspots cho màn hình cảm ứng.
+nông trại, render JPEG 480×320 và trả hotspots cho màn hình cảm ứng.
 
 ## Chạy server
 
@@ -68,29 +68,94 @@ trong bảng `sessions` bằng công cụ SQLite.
   dùng sau khi đã xóa hết việc; các dòng đã xóa vẫn giữ trong lịch sử, việc mới
   bắt đầu chưa hoàn thành. Không áp dụng nếu ngày đã có ít nhất một việc.
   Nếu không có mẫu phù hợp, hiển thị lỗi và không thay đổi danh sách.
-- ESP32 được xem công việc trong **tuần hiện tại** và chỉ đổi trạng thái việc
-  từ thứ Hai đến **hôm nay** của trẻ đang hoạt động; không được sửa ngày tương
-  lai, tuần cũ, số sao, tên việc hoặc đổi quà.
-  được sửa số sao, tên việc, công việc quá khứ hoặc đổi quà.
-- Hoàn thành chỉ tăng `pending_stars` trong tuần, chưa tăng số dư đổi quà.
-  **00:00 thứ Hai**, cộng tổng sao các việc đã hoàn thành của tuần trước vào
-  số dư. Tuần tính từ thứ Hai đến Chủ Nhật.
-- Sửa trạng thái/số sao hoặc xóa việc của tuần đã chốt sẽ điều chỉnh số dư
-  **ngay**, ghi vào sổ sao. Có thể âm nếu số sao cũ đã dùng đổi quà.
-- Chỉ cha mẹ đổi quà. Chỉ dùng số dư đã chốt, không dùng sao chờ. Đổi quà
-  trừ sao trong cùng transaction, không có hủy đổi quà trong phiên bản này.
-  Tên/giá quà tại lúc đổi được lưu riêng, sửa quà không sửa lịch sử.
+- ESP32 xem và đổi trạng thái việc của **7 ngày gần nhất** (đến hôm nay) của trẻ
+  đang hoạt động; không được sửa ngày tương lai, ngày quá 7 ngày, số sao, tên
+  việc hay đổi quà.
+- **Duyệt việc, không chốt tuần.** Việc có ba trạng thái: chưa xong → bé đánh
+  dấu xong trên máy (**chờ duyệt**, hiện ⏳) → ba mẹ bấm **Xác nhận** (**đã duyệt**,
+  hiện ⭐). Sao được cộng vào số dư **ngay lúc duyệt** (ledger kind `task`).
+  Không có hạn duyệt: việc của ngày cũ vẫn duyệt được.
+- Trên máy, bé bỏ đánh dấu được khi việc còn chờ duyệt. Việc **đã duyệt bị khóa**
+  trên máy (không hotspot; API trả 409 hoặc màn việc kèm thông báo); chỉ ba mẹ sửa.
+- Web: tab **Duyệt việc** liệt kê mọi việc chờ duyệt của mọi bé, có nút
+  **Xác nhận** và **Duyệt tất cả** theo từng bé. Ở **Việc trong ngày**, mỗi việc có
+  nút Xác nhận / Bỏ duyệt và **Xong & duyệt** (đánh dấu xong và duyệt một lần).
+  **Bỏ duyệt** trừ lại sao (kind `task_reversal`) và đưa việc về chờ duyệt; muốn
+  về chưa xong thì bỏ hoàn thành. Sửa số sao, xóa hoặc bỏ hoàn thành một việc
+  đã duyệt ghi phần chênh lệch vào sổ sao (`correction`/`task_reversal`).
+- Số dư có thể **âm** (ví dụ bỏ duyệt sau khi bé đã tiêu sao). Khi âm, bé không
+  gieo hay tưới được nhưng vẫn bán được cây đang chín.
+- Chỉ cha mẹ đổi quà, bằng số dư hiện có. Đổi quà trừ sao trong cùng
+  transaction, không có hủy đổi quà. Tên/giá quà tại lúc đổi được lưu riêng,
+  sửa quà không sửa lịch sử.
 - Cha mẹ có thể **cộng sao thưởng đặc biệt** cho trẻ đang chọn ngay dưới phần
-  thống kê: nhập số sao và lý do, bấm “Cộng sao ngay”. Sao cộng thẳng vào số dư
-  đã chốt, dùng đổi quà ngay, không chờ thứ Hai và không ảnh hưởng sao chờ.
-  Áp dụng cho cả trẻ đã ẩn, không phụ thuộc ngày công việc đang xem. Lịch sử
-  ghi loại `bonus`, số sao, lý do và thời điểm; không có hủy thưởng trong phiên bản này.
-- Bộ hẹn giờ chạy ở mốc nửa đêm, kiểm tra lại tối đa mỗi phút. Khi khởi động
-  và trước các API đã xác thực, server tự chốt bù **mọi tuần cũ có dữ liệu** và
-  tạo hôm nay. Khi server tắt, không tự bịa việc/hoàn thành cho những ngày bị
-  bỏ lỡ; cha mẹ có thể bổ sung các ngày đó sau.
+  thống kê: nhập số sao và lý do, bấm “Cộng sao ngay”. Sao cộng thẳng vào số dư,
+  dùng ngay được. Áp dụng cho cả trẻ đã ẩn. Lịch sử ghi loại `bonus`; không có
+  hủy thưởng.
+- Bộ hẹn giờ chạy ở mốc nửa đêm, kiểm tra lại tối đa mỗi phút; khi khởi động và
+  trước các API đã xác thực, server tạo danh sách hôm nay. Khi server tắt, không
+  tự bịa việc/hoàn thành cho những ngày bị bỏ lỡ; cha mẹ có thể bổ sung sau.
 - Việc đã hoàn thành giữ nguyên qua ngày mới; danh sách ngày mới luôn bắt đầu
-  chưa hoàn thành. Chốt sao không xóa lịch sử.
+  chưa hoàn thành.
+
+## Nông trại mini
+
+Mỗi bé có một vườn **3 ô đất** trên màn hình chính. Bé dùng sao để mua hạt và
+tưới cây mỗi ngày, rồi bán rau củ lấy lại sao, có lời một chút. Số dư sao là
+một (bảng `ledger`), dùng chung cho đổi quà và nông trại.
+
+| Cây | Hạt | Số ngày tưới | Nước | Tổng tốn | Bán | Lời |
+|---|---|---|---|---|---|---|
+| Rau cải | 1⭐ | 2 | 2×1⭐ | 3⭐ | 4⭐ | +1 |
+| Cà rốt | 2⭐ | 3 | 3×1⭐ | 5⭐ | 7⭐ | +2 |
+| Bí ngô | 3⭐ | 4 | 4×1⭐ | 7⭐ | 10⭐ | +3 |
+
+Giá hạt, số ngày, giá bán, giá nước (mặc định 1⭐/lần) và trần lời tuần (mặc định
+10⭐) do ba mẹ chỉnh ở tab **Nông trại**. Giá và số ngày được **chụp lại lúc
+gieo**: đổi giá không ảnh hưởng cây đang trồng.
+
+Ngày tính theo giờ Việt Nam. Vòng đời một ô:
+
+- **Gieo** (trả giá hạt, `farm_seed`) → đang lớn. **Tưới** tối đa **1 lần/ngày**
+  (lần thứ hai bị từ chối, bấm đúp vô hại), trả giá nước (`farm_water`); ngày
+  gieo cũng tưới được.
+- **Chín** vào sáng hôm sau ngày tưới cuối (khi đã tưới đủ số ngày). Cây chín
+  giữ nguyên, không hỏng.
+- **Héo** khi bỏ trọn một ngày không tưới (hôm nay ≥ lần chăm cuối + 2); vẫn tưới
+  được, tưới xong hết héo. **Chết** khi bỏ ba ngày (≥ + 3): bé mất số sao đã bỏ
+  vào, bấm vào ô để dọn (miễn phí). Héo/chết tính khi đọc, không cần tác vụ định kỳ.
+- **Bán** cây chín: nhận `cost + min(lời, còn_lại)`, với `cost` = hạt + nước đã
+  trả, `lời` = giá bán − cost, `còn_lại` = trần − lời đã nhận trong tuần (tuần
+  thứ Hai–Chủ nhật, **tính riêng từng bé**). Bé không bao giờ lỗ khi bán, chỉ hết
+  lời thêm khi chạm trần (ledger `farm_sell`, bảng `farm_sales`).
+- Thiếu sao khi gieo/tưới, đã tưới, vườn đầy… : server trả màn chính HTTP 200
+  kèm `notice` (ví dụ “Cần thêm sao, làm việc nhà nhé!”) để máy hiển thị.
+  Mọi hành động là một transaction (kiểm tra số dư, đổi ô, ghi sổ sao).
+
+Ảnh là pixel art PNG do script `static/assets/farm/gen_farm.mjs` tạo (chạy lại
+để vẽ lại; `preview.html` xem bộ ảnh). Chữ dùng Nunito ExtraBold (giấy phép OFL,
+`static/fonts/`). Trò chơi thú cưng, vàng, EXP/cấp độ, chuỗi ngày và chốt sao
+tuần đã bị bỏ.
+
+## Nâng cấp từ game thú cưng
+
+Phiên bản nông trại tự chuyển dữ liệu **một lần** khi khởi động (có kiểm tra để
+không chạy lại). Trên máy chủ thật, làm theo thứ tự:
+
+1. Dừng server.
+2. Sao lưu `data/bonba.sqlite*` (gồm file `-wal`, `-shm`) vào
+   `data/backup-before-farm-<ngày>/`, ví dụ `data/backup-before-farm-2026-12-08/`.
+3. Khởi động server. Migration chạy một lần: mọi việc đã hoàn thành của các tuần
+   **chưa chốt** (kể cả tuần hiện tại) được đánh dấu **đã duyệt** và sao được
+   cộng vào sổ sao (kind `migration`, “Chuyển sang duyệt ngay”); việc của các
+   tuần đã chốt chỉ đánh dấu đã duyệt, không cộng lại. Bảng `settlements` và các
+   bảng game thú cưng bị xóa; vàng, EXP, cấp và chỉ số thú **không** quy đổi ra sao.
+4. Kiểm tra `GET /api/dashboard` (hoặc tab Các con) so với bản sao lưu:
+   **số dư mới = số dư cũ + sao chờ cũ** (`pending_stars` của bản cũ). Nếu lệch,
+   dừng server và phục hồi từ thư mục sao lưu.
+
+Sau khi nâng cấp cần **nạp lại firmware** nếu firmware cũ dùng tên action cũ
+(xem phần hotspots) và tải lại `/emulator`.
 
 ## API ESP32: một lần gọi cho toàn bộ trẻ
 
@@ -103,7 +168,7 @@ Authorization: Bearer <DEVICE_API_KEY>
 ### `GET /api/device/dashboard?date=YYYY-MM-DD`
 
 Không cần truyền ID trẻ hoặc gọi riêng từng trẻ. Bỏ `date` để lấy hôm nay; nếu
-truyền ngày, chỉ chấp nhận từ thứ Hai đầu tuần đến hôm nay theo giờ Việt Nam.
+truyền ngày, chỉ chấp nhận 7 ngày gần nhất đến hôm nay theo giờ Việt Nam.
 Ví dụ phản hồi:
 
 ```json
@@ -111,14 +176,17 @@ Ví dụ phản hồi:
   "date": "2026-10-26",
   "timezone": "Asia/Ho_Chi_Minh",
   "week_start": "2026-10-26",
-  "next_settlement_at": "2026-11-01T17:00:00.000Z",
   "children": [
     {
       "id": 1,
       "name": "Bé An",
       "active": 1,
       "balance": 20,
-      "pending_stars": 3,
+      "awaiting_approval": 3,
+      "farm": {
+        "plots": [ { "state": "growing", "crop": "carot", "watered": 1, "days": 3, "wilted": false, "wateredToday": true }, { "state": "empty" }, { "state": "empty" } ],
+        "week_profit": 0, "cap": 10, "water_cost": 1, "crops": [ "..." ]
+      },
       "tasks": [
         {
           "id": 42,
@@ -131,6 +199,7 @@ Ví dụ phản hồi:
           "completed": 1,
           "deleted": 0,
           "completed_at": "2026-10-26T00:05:00.000Z",
+          "approved_at": null,
           "updated_at": "2026-10-26T00:05:00.000Z"
         }
       ]
@@ -145,8 +214,10 @@ Ví dụ phản hồi:
 `completed`/`active` trong phản hồi là số `0` hoặc `1`. `time` có thể rỗng,
 `template_id`/`completed_at` có thể null. Mảng có thể rỗng. `balance` có thể
 âm. Các thời điểm ISO là UTC; `date` và `week_start` là ngày Việt Nam.
-`pending_stars` là tổng hoàn thành từ thứ Hai đến hôm nay, không gồm ngày
-tương lai. Chỉ trả trẻ/quà đang hoạt động.
+`awaiting_approval` là tổng sao các việc đã đánh dấu xong nhưng chưa được ba mẹ
+duyệt. `approved_at` null = chưa duyệt (chờ duyệt nếu `completed` = 1). Không còn
+`pending_stars`, `next_settlement_at` hay trường thú cưng. Chỉ trả trẻ/quà đang
+hoạt động.
 
 ### `PATCH /api/device/tasks/:id`
 
@@ -154,7 +225,9 @@ tương lai. Chỉ trả trẻ/quà đang hoạt động.
 { "completed": true }
 ```
 
-Chỉ cho phép task từ thứ Hai đầu tuần đến hôm nay. Gửi **trạng thái đích**,
+Chỉ cho phép task trong 7 ngày gần nhất đến hôm nay. Việc **đã duyệt** không đổi
+trạng thái được từ thiết bị (409). Đánh dấu xong chỉ chuyển việc sang chờ duyệt,
+chưa cộng sao. Gửi **trạng thái đích**,
 không phải lệnh toggle, nên gửi lại cùng trạng thái không cộng sao hai lần.
 `false` để bỏ hoàn thành. Phản hồi:
 
@@ -166,21 +239,30 @@ Thiết bị có thể dùng ngay `dashboard` trả về mà không cần gọi 
 Server sắp việc theo `time`, rồi `id`. Có thể lấy dashboard mỗi 30–60 giây và
 sau khi thiết bị kết nối lại. Khi lỗi mạng, không tự coi cập nhật là thành công.
 
-## API game và màn hình server-driven
+## API nông trại và màn hình server-driven
 
-Các endpoint game dùng cùng `Authorization: Bearer <DEVICE_API_KEY>`. Chúng
-dùng chung trẻ/công việc với hệ thống quản lý hiện có. Trò chơi thú cưng (EXP, vàng, tim) đã được thay bằng nông trại mini.
+Các endpoint này dùng cùng `Authorization: Bearer <DEVICE_API_KEY>`, dùng chung
+trẻ/công việc với hệ thống quản lý.
 
 | Method | Đường dẫn | Ý nghĩa |
 |---|---|---|
-| GET | `/api/v1/screen/main` | Tạo JPEG màn hình chính chia đôi cho tối đa hai trẻ và hotspots tương tác |
-| GET | `/api/v1/screen/tasks?child=1&date=YYYY-MM-DD` | Tạo lưới công việc 2×4; `date=prev`/`next` nhận `from=YYYY-MM-DD` |
-| POST | `/api/v1/action/complete-task` | `{ "child": "AN", "task_id": 42 }`; đánh dấu hoàn thành, chờ ba mẹ duyệt |
-| POST | `/api/v1/action/uncomplete-task` | Cùng body như complete; bỏ hoàn thành (không được với việc đã duyệt) |
+| GET | `/api/v1/screen/main` | JPEG màn hình chính: vườn của tối đa hai bé cạnh nhau + hotspots (12) |
+| GET | `/api/v1/screen/seeds?child=1&slot=0` | Bảng chọn hạt (hình, giá hạt, số ngày, giá bán). Không có `slot`: gieo vào ô trống đầu tiên; vườn đầy thì về màn chính kèm “Vườn đầy rồi!” |
+| GET | `/api/v1/screen/prices?child=1` | Bảng giá, trần và lời đã đạt trong tuần |
+| GET | `/api/v1/screen/tasks?child=1&date=YYYY-MM-DD` | Lưới việc 2×4, ⏳ chờ duyệt / ⭐ đã duyệt (bị khóa); `date=prev`/`next` nhận `from=YYYY-MM-DD` |
+| POST | `/api/v1/action/farm` | `{ "child": 1, "slot": 0, "action": "plant"\|"water"\|"sell"\|"clear", "crop": "carot" }`; `crop` chỉ cho `plant`. Trả màn chính kèm `notice`; từ chối game (thiếu sao, đã tưới…) vẫn HTTP 200, chỉ dữ liệu sai mới 400 |
+| POST | `/api/v1/action/complete-task` | `{ "child": 1, "task_id": 42 }`; đánh dấu xong, chờ ba mẹ duyệt |
+| POST | `/api/v1/action/uncomplete-task` | Cùng body; bỏ đánh dấu. Việc đã duyệt: trả màn việc mới (HTTP 200, có `notice`) |
 | GET | `/static/renders/<file>.jpg` | Ảnh JPEG được tạo cho screen response |
 
+Trên màn chính, **bấm vào ô đất** làm đúng việc của ô đó: ô trống mở bảng hạt,
+cây chưa tưới hôm nay thì tưới, cây chín thì bán, cây chết thì dọn. Ba nút dưới
+mỗi vườn: HẠT, GIÁ, VIỆC. Hotspots: `PLOT_<child>_<slot>`, `BTN_SEEDS_<child>`,
+`BTN_PRICES_<child>`, `BTN_TASKS_<child>`. Sau hành động có thông báo ngắn và
+`refresh_after_ms: 4000` để máy quay về màn chính.
+
 Screen JSON chứa `screen_type`, `image_url` tuyệt đối, `hotspots` theo tọa độ
-480×320 và thông tin trẻ/ngày. Ảnh được dựng từ asset nông trại trong `static/assets/farm/` và lưu JPEG theo hash để tránh tạo bản trùng lặp.
+480×320 và thông tin trẻ/ngày. Ảnh được dựng từ asset pixel art trong `static/assets/farm/` (giữ nền trời theo giờ/thời tiết từ `scene.js`) và lưu JPEG theo hash để tránh tạo bản trùng lặp.
 Server chạy lịch dọn ảnh mỗi 24 giờ kể từ lúc khởi động, chỉ xóa JPEG
 `screen_<hash>.jpg` trong `static/renders/` có thời gian sửa đổi cũ ít nhất
 24 giờ. Ảnh vừa render lại được giữ thêm ít nhất 24 giờ; không xóa sprite PNG,
@@ -227,8 +309,8 @@ Trường `screen` lồng trong phản hồi POST được giữ cho các API co
 nhưng hotspots bên trong cũng dùng hợp đồng mới.
 
 Client chỉ chấp nhận đường dẫn `/api/v1/...` trên server đã cấu hình, không
-gửi API key tới URL ngoài. Mỗi màn hình tối đa 12 hotspots (lưới 8 việc và
-3 nút điều hướng cần 11). **Cần cập nhật backend và nạp firmware mới cùng
+gửi API key tới URL ngoài. Mỗi màn hình tối đa 12 hotspots (màn chính dùng đủ 12: 2 vườn × (3 ô + 3 nút);
+lưới 8 việc và 3 nút điều hướng cần 11). JPEG ≤ 47 KB. **Cần cập nhật backend và nạp firmware mới cùng
 nhau**, sau đó tải lại `/emulator`; firmware cũ dùng tên action không tương
 thích hotspots mới.
 
@@ -244,7 +326,7 @@ Key chỉ giữ trong bộ nhớ của trang, không lưu localStorage/cookie v�
 
 Màn hình canvas 480×320 hiển thị JPEG thật; click/chạm được quy đổi theo
 kích thước hiển thị kể cả trên điện thoại. Có thể bật/tắt viền hotspots,
-mở VIỆC, chuyển ngày, hoàn thành việc, các nút nông trại và quay về trang chủ.
+mở VIỆC, chuyển ngày, đánh dấu việc xong, gieo/tưới/bán ở ô đất, bảng hạt/giá và quay về trang chủ.
 Thanh công cụ có **Tải lại**, **Trang chủ**, **Ngắt**; phía dưới có log tọa độ,
 hotspot HIT/MISS, request HTTP/thời gian phản hồi và JSON gần nhất.
 Mô phỏng giữ tick xanh trong lúc gửi hoàn thành việc; lỗi được hiển thị rõ
@@ -273,8 +355,8 @@ Với XPT2046 rotation 1, raw X được quy đổi thành X màn hình (đảo 
 raw Y thành Y màn hình. Gốc tọa độ ở trái trên `(0,0)`, góc phải dưới
 `(479,319)`; dùng log bốn góc để kiểm tra hướng trước khi chỉnh calibration.
 Log `[Screen] Ready: touch enabled` báo màn hình nền đã cập nhật xong và nhận
-thao tác trở lại. Tự làm mới mỗi 5 phút (màn hình phản ứng ăn/chơi/chữa gửi
-`refresh_after_ms: 8000` nên làm mới sau 8 giây); nếu `image_url` không đổi thì chỉ cập
+thao tác trở lại. Tự làm mới mỗi 5 phút (màn hình có thông báo nông trại gửi
+`refresh_after_ms: 4000` nên làm mới sau 4 giây); nếu `image_url` không đổi thì chỉ cập
 nhật hotspots, không tải lại ảnh và không vẽ lại (log `[Screen] Refresh: image
 unchanged`). Khi lỗi, chờ ít nhất 10 giây sau
 khi request kết thúc trước khi tự thử lại, không gửi request liên tục.
@@ -301,7 +383,7 @@ mọi yêu cầu thay đổi dữ liệu, **bao gồm login/logout/DELETE**. DEL
 |---|---|---|
 | POST | `/api/login` | `{ "password": "..." }`, trả cookie |
 | POST | `/api/logout` | `{}` |
-| GET | `/api/dashboard` | Dashboard + `all_children`, `all_rewards`, gồm cả đã ẩn |
+| GET | `/api/dashboard` | Dashboard (mỗi bé có `balance`, `awaiting_approval`, `farm`) + `all_children`, `all_rewards`, `pending_count`, gồm cả đã ẩn |
 | POST | `/api/children` | `{ "name": "Bé An", "active": true }` (`active` mặc định true) |
 | PUT | `/api/children/:id` | `{ "name": "Bé An", "active": true }` |
 | GET | `/api/children/:id/templates` | Mẫu của trẻ, `weekdays` là mảng số |
@@ -311,8 +393,14 @@ mọi yêu cầu thay đổi dữ liệu, **bao gồm login/logout/DELETE**. DEL
 | GET | `/api/children/:id/tasks?date=YYYY-MM-DD` | Danh sách ngày; mặc định hôm nay |
 | POST | `/api/children/:id/tasks` | `{ "date": "2026-10-26", "title": "Dọn bàn", "stars": 2, "time": "" }` |
 | POST | `/api/children/:id/tasks/apply-templates` | `{ "date": "2026-10-26" }`; trả 201 và mảng việc mới, 409 nếu đã có việc hoặc không có mẫu phù hợp |
-| PATCH | `/api/tasks/:id` | Một/vài trường `title`, `stars`, `time`, `completed` (boolean) |
-| DELETE | `/api/tasks/:id` | Xóa mềm và điều chỉnh sao nếu đã chốt |
+| PATCH | `/api/tasks/:id` | Một/vài trường `title`, `stars`, `time`, `completed`, `approve` (boolean; `approve: true` cùng `completed: true` = Xong & duyệt) |
+| DELETE | `/api/tasks/:id` | Xóa mềm; điều chỉnh sao nếu việc đã duyệt |
+| GET | `/api/approvals` | `{ "tasks": [...] }` việc chờ duyệt của mọi ngày, mọi bé |
+| POST | `/api/tasks/:id/approve` | Duyệt: cộng sao ngay (kind `task`) |
+| POST | `/api/tasks/:id/unapprove` | Bỏ duyệt: trừ sao (`task_reversal`), về chờ duyệt |
+| POST | `/api/children/:id/approve-all` | Duyệt tất cả việc chờ của bé; trả `{ "approved": n }` |
+| GET | `/api/farm/settings` | `water_cost`, `weekly_cap`, `crops` (key, tên, `seed`, `days`, `sell`) |
+| PUT | `/api/farm/settings` | `{ "water_cost": 1, "weekly_cap": 10, "crops": [ { "key": "cai", "seed": 1, "days": 2, "sell": 4 } ] }`; các trường đều tùy chọn |
 | POST | `/api/rewards` | `{ "title": "Sách", "cost": 20, "active": true }` (`active` mặc định true) |
 | PUT | `/api/rewards/:id` | `{ "title": "Sách", "cost": 20, "active": false }` |
 | POST | `/api/children/:id/redemptions` | `{ "reward_id": 1, "request_id": "unique-random-request-id" }` |
@@ -330,8 +418,7 @@ và lý do không trống, tối đa 160 ký tự. Mỗi lần thưởng dùng `
 gửi lại cùng ID, trẻ, số sao và lý do trả lần thưởng cũ, không cộng thêm.
 Nếu tái dùng ID với dữ liệu khác, trả 409. Giao diện giữ ID để thử lại trong
 cùng trang khi lỗi mạng; sau khi tải lại trang, kiểm tra lịch sử trước khi cộng
-lại nếu chưa biết lần trước đã thành công hay chưa. Sao thưởng không bị cộng
-lại khi chốt tuần. Schema mới được thêm tự động khi khởi động, giữ dữ liệu cũ.
+lại nếu chưa biết lần trước đã thành công hay chưa. Schema mới được thêm tự động khi khởi động, giữ dữ liệu cũ.
 
 Sao mỗi việc: số nguyên `0..1000`; giá quà: `1..1000000`; tên việc/quà:
 tối đa 160 ký tự; tên trẻ: tối đa 80; ngày: `2000-01-01..2100-12-31`.
@@ -347,8 +434,9 @@ npm test
 npm run check
 ```
 
-Tests dùng database riêng, kiểm tra mốc 00:00/thứ Hai, lịch lặp, snapshot ngày,
-khởi động lại, chốt bù, sửa sao âm, xác thực và đổi quà đồng thời/gửi lại.
+Tests dùng database riêng, kiểm tra mốc 00:00, lịch lặp, snapshot ngày,
+khởi động lại, duyệt/bỏ duyệt, chuyển đổi dữ liệu, gieo/tưới/héo/chết/chín, trần lời
+tuần, thiếu sao, số dư âm, render màn chính, xác thực và đổi quà đồng thời/gửi lại.
 Không cần sửa hay build firmware để chạy server.
 
 Chạy một instance server, dùng ổ đĩa cục bộ cho SQLite (không đặt trên network
@@ -356,4 +444,4 @@ share). Sao lưu an toàn bằng cách dừng server, sao chép toàn bộ thư 
 rồi khởi động lại; không sao chép riêng file `.sqlite` lúc đang ghi vì bật WAL.
 Phục hồi: dừng server, thay thư mục dữ liệu bằng bản sao lưu, khởi động lại.
 Database chứa dữ liệu trẻ và phiên đăng nhập; hạn chế quyền đọc và bảo vệ bản
-sao lưu. Khi nâng cấp dữ liệu/schema về sau cần bổ sung migration rõ ràng.
+sao lưu. Khi nâng cấp dữ liệu/schema về sau cần bổ sung migration rõ ràng (xem “Nâng cấp từ game thú cưng”).
