@@ -224,7 +224,7 @@ test('aggregate device API includes all active children, tasks, rewards and awai
   assert.equal(result.body.children[0].pending_stars, undefined);
 });
 
-test('device can update tasks in the current week through today, but not previous weeks or future days', async t => {
+test('device can update tasks within the last 7 days, but not older or future days', async t => {
   const f = await fixture(t);
   const childId = await f.child();
   const thisWeek = '2026-10-20';
@@ -403,7 +403,7 @@ test('approval credits once, unapproval reverses, device cannot uncheck approved
   assert.equal((await approve(f, task.id)).status, 200);
   assert.equal(f.store.balance(childId), 5);
   const ledger = f.store.get('SELECT * FROM ledger WHERE kind=?', 'task');
-  assert.equal(ledger.description, `Duyệt: Đọc sách (${store_today(f)})`);
+  assert.equal(ledger.description, `Duyệt: Đọc sách (${f.store.today()})`);
   const undo = await f.request(`/device/tasks/${task.id}`, { method: 'PATCH', device: true, body: { completed: false } });
   assert.equal(undo.status, 409);
   assert.equal(undo.body.error, 'Ba mẹ đã duyệt việc này rồi.');
@@ -422,8 +422,6 @@ test('approval credits once, unapproval reverses, device cannot uncheck approved
   assert.equal(f.store.balance(childId), 2);
 });
 
-function store_today(f) { return f.store.today(); }
-
 test('parent edits on approved task write corrections and delete reverses', async t => {
   const f = await fixture(t);
   const childId = await f.child();
@@ -436,6 +434,7 @@ test('parent edits on approved task write corrections and delete reverses', asyn
   assert.equal(correction.amount, 3);
   await f.request(`/tasks/${task.id}`, { method: 'DELETE', body: {} });
   assert.equal(f.store.balance(childId), 0);
+  assert.equal(f.store.get('SELECT COUNT(*) AS n FROM ledger WHERE kind=?', 'task_reversal').n, 1);
   assert.equal((await f.request('/approvals')).body.tasks.length, 0);
   const second = await f.task(childId, 4);
   await f.request(`/tasks/${second.id}`, { method: 'PATCH', body: { completed: true, approve: true } });
@@ -464,12 +463,12 @@ test('approve-all approves only that child\'s pending tasks', async t => {
 });
 
 test('device may edit the last 7 days only', async t => {
-  const f = await fixture(t);
+  const f = await fixture(t, '2026-10-28T03:00:00Z');
   const childId = await f.child();
   const patch = id => f.request(`/device/tasks/${id}`, { method: 'PATCH', device: true, body: { completed: true } });
-  const ok = await f.task(childId, 1, '2026-10-19');
-  const tooOld = await f.task(childId, 1, '2026-10-18');
-  const future = await f.task(childId, 1, '2026-10-26');
+  const ok = await f.task(childId, 1, '2026-10-22');
+  const tooOld = await f.task(childId, 1, '2026-10-21');
+  const future = await f.task(childId, 1, '2026-10-29');
   assert.equal((await patch(ok.id)).status, 200);
   assert.equal((await patch(tooOld.id)).status, 409);
   assert.equal((await patch(future.id)).status, 409);

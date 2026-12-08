@@ -329,11 +329,12 @@ export class Store {
         throw new HttpError(409, 'Ba mẹ đã duyệt việc này rồi.');
       }
       const next = { ...task, ...fields };
-      if (task.approved_at) {
-        const after = next.completed && !next.deleted ? next.stars : 0;
-        this.credit(task.child_id, after - task.stars, 'correction', `Điều chỉnh việc #${id} ngày ${task.date}`);
-      }
       const reversed = Boolean(task.approved_at) && !(next.completed && !next.deleted);
+      if (task.approved_at) {
+        const after = reversed ? 0 : next.stars;
+        this.credit(task.child_id, after - task.stars, reversed ? 'task_reversal' : 'correction',
+          `Điều chỉnh việc #${id} ngày ${task.date}`);
+      }
       const completedAt = next.completed ? (task.completed_at || this.timestamp()) : null;
       this.run(`UPDATE tasks SET title=?,stars=?,time=?,completed=?,deleted=?,completed_at=?,updated_at=?,
         approved_at=? WHERE id=?`,
