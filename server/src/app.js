@@ -312,7 +312,6 @@ export function createApp({ store, parentPassword, deviceApiKey, cookieSecure = 
     const { children } = snapshot;
     res.json({
       ...snapshot, children, all_children: children, pending_count: store.pendingTasks().length,
-      all_rewards: store.all('SELECT * FROM rewards ORDER BY id'),
     });
   });
   app.post('/api/children', (req, res) => {
@@ -380,20 +379,6 @@ export function createApp({ store, parentPassword, deviceApiKey, cookieSecure = 
     res.json({ approved: store.approveAll(id(req.params.id)) });
   });
   app.delete('/api/tasks/:id', (req, res) => res.json(store.editTask(id(req.params.id), { deleted: 1 })));
-  app.post('/api/rewards', (req, res) => {
-    const rewardId = Number(store.run('INSERT INTO rewards(title,cost,active) VALUES(?,?,?)',
-      text(req.body.title, 'Tên quà'), integer(req.body.cost, 'Sao đổi quà', 1, 1000000),
-      flag(req.body.active ?? true)).lastInsertRowid);
-    res.status(201).json({ id: rewardId });
-  });
-  app.put('/api/rewards/:id', (req, res) => {
-    const rewardId = id(req.params.id);
-    const result = store.run('UPDATE rewards SET title=?,cost=?,active=? WHERE id=?',
-      text(req.body.title, 'Tên quà'), integer(req.body.cost, 'Sao đổi quà', 1, 1000000),
-      flag(req.body.active), rewardId);
-    if (!result.changes) throw new HttpError(404, 'Không tìm thấy quà.');
-    res.json({ id: rewardId });
-  });
   app.post('/api/children/:id/bonuses', (req, res) => {
     res.status(201).json(store.awardBonus(
       id(req.params.id), integer(req.body.amount, 'Số sao thưởng', 1, 1000000),
@@ -402,7 +387,8 @@ export function createApp({ store, parentPassword, deviceApiKey, cookieSecure = 
   });
   app.post('/api/children/:id/redemptions', (req, res) => {
     const requestId = text(req.body.request_id, 'Mã yêu cầu', 100);
-    res.status(201).json(store.redeem(id(req.params.id), integer(req.body.reward_id, 'ID quà'), requestId));
+    res.status(201).json(store.redeem(id(req.params.id), text(req.body.title, 'Tên quà'),
+      integer(req.body.cost, 'Số sao đổi quà', 1, 1000000), requestId));
   });
   app.get('/api/children/:id/history', (req, res) => {
     const childId = id(req.params.id);

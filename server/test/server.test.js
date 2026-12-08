@@ -86,9 +86,8 @@ test('bonus stars are immediately spendable, logged, and unaffected by task appr
   assert.equal(history.ledger[0].kind, 'bonus');
   assert.equal(history.ledger[0].description, 'Thưởng đặc biệt: Giúp đỡ em');
   assert.equal(history.ledger[0].amount, 10);
-  const rewardId = (await f.request('/rewards', { method: 'POST', body: { title: 'Quà', cost: 8 } })).body.id;
   assert.equal((await f.request(`/children/${childId}/redemptions`, {
-    method: 'POST', body: { reward_id: rewardId, request_id: 'redeem-bonus' },
+    method: 'POST', body: { title: 'Quà', cost: 8, request_id: 'redeem-bonus' },
   })).status, 201);
   assert.equal(f.store.balance(childId), 2);
   f.store.maintain();
@@ -203,13 +202,12 @@ test('applying templates to a past empty day starts incomplete and credits only 
   assert.equal(f.store.balance(childId), 6);
 });
 
-test('aggregate device API includes all active children, tasks, rewards and awaiting approval', async t => {
+test('aggregate device API includes all active children, tasks and awaiting approval', async t => {
   const f = await fixture(t);
   const a = await f.child();
   const b = await f.child('Bé Bình');
   const task = await f.task(a, 7);
   await f.task(b, 3);
-  await f.request('/rewards', { method: 'POST', body: { title: 'Đi công viên', cost: 10 } });
   const completed = await f.request(`/device/tasks/${task.id}`, { method: 'PATCH', device: true, body: { completed: true } });
   assert.equal(completed.status, 200);
   const result = await f.request('/device/dashboard', { device: true, auth: false });
@@ -220,7 +218,7 @@ test('aggregate device API includes all active children, tasks, rewards and awai
   assert.equal(result.body.children[1].tasks.length, 1);
   assert.equal(result.body.children[0].awaiting_approval, 7);
   assert.equal(result.body.children[0].balance, 0);
-  assert.equal(result.body.rewards[0].cost, 10);
+  assert.equal(result.body.rewards, undefined);
   assert.equal(result.body.next_settlement_at, undefined);
   assert.equal(result.body.children[0].pending_stars, undefined);
 });
@@ -345,9 +343,8 @@ test('redemptions reject insufficient funds and conflicting request IDs', async 
   const childId = await f.child();
   const task = await f.task(childId, 10);
   await f.request(`/tasks/${task.id}`, { method: 'PATCH', body: { completed: true } });
-  const reward = (await f.request('/rewards', { method: 'POST', body: { title: 'Sách', cost: 7 } })).body.id;
-  const redeem = requestId => f.request(`/children/${childId}/redemptions`, {
-    method: 'POST', body: { reward_id: reward, request_id: requestId },
+  const redeem = (requestId, title = 'Sách', cost = 7) => f.request(`/children/${childId}/redemptions`, {
+    method: 'POST', body: { title, cost, request_id: requestId },
   });
   const rejected = await redeem('one');
   assert.equal(rejected.status, 409);
@@ -356,11 +353,27 @@ test('redemptions reject insufficient funds and conflicting request IDs', async 
   const concurrent = await Promise.all([redeem('one'), redeem('two')]);
   assert.deepEqual(concurrent.map(item => item.status).sort(), [201, 409]);
   assert.equal(f.store.balance(childId), 3);
+  const winner = concurrent.find(item => item.status === 201).body.request_id;
+  const retry = await redeem(winner);
+  assert.equal(retry.status, 201);
+  assert.equal(f.store.balance(childId), 3);
+  assert.equal((await redeem(winner, 'Bút', 7)).status, 409);
+  assert.equal((await redeem(winner, 'Sách', 2)).status, 409);
   const another = await f.child('Bé B');
   const conflict = await f.request(`/children/${another}/redemptions`, {
-    method: 'POST', body: { reward_id: reward, request_id: 'one' },
+    method: 'POST', body: { title: 'Sách', cost: 7, request_id: winner },
   });
   assert.equal(conflict.status, 409);
+  for (const body of [{ title: '', cost: 1 }, { title: 'Quà', cost: 0 }, { title: 'Quà', cost: 1.5 }]) {
+    const invalid = await f.request(`/children/${childId}/redemptions`, {
+      method: 'POST', body: { ...body, request_id: 'invalid' },
+    });
+    assert.equal(invalid.status, 400);
+  }
+  const history = (await f.request(`/children/${childId}/history`)).body;
+  assert.equal(history.redemptions[0].title, 'Sách');
+  assert.equal(history.redemptions[0].cost, 7);
+  assert.equal(history.ledger[0].description, 'Đổi quà: Sách');
 });
 
 test('database, sessions and approved balances survive reopening', () => {
@@ -480,9 +493,8 @@ test('negative balance allowed after unapprove when stars were spent', async t =
   const childId = await f.child();
   const task = await f.task(childId, 10);
   await f.request(`/tasks/${task.id}`, { method: 'PATCH', body: { completed: true, approve: true } });
-  const reward = (await f.request('/rewards', { method: 'POST', body: { title: 'Quà', cost: 8 } })).body.id;
   assert.equal((await f.request(`/children/${childId}/redemptions`, {
-    method: 'POST', body: { reward_id: reward, request_id: 'neg-1' },
+    method: 'POST', body: { title: 'Quà', cost: 8, request_id: 'neg-1' },
   })).status, 201);
   assert.equal(f.store.balance(childId), 2);
   await f.request(`/tasks/${task.id}/unapprove`, { method: 'POST', body: {} });
@@ -640,16 +652,14 @@ test('login throttling, cookie attributes and static UI headers', async t => {
   assert.match(await page.text(), /Góc của cha mẹ/);
 });
 
-test('new inactive children and rewards stay hidden from devices', async t => {
+test('new inactive children stay hidden from devices', async t => {
   const f = await fixture(t);
   const child = await f.request('/children', { method: 'POST', body: { name: 'Bé An', active: false } });
   assert.equal(child.body.active, 0);
-  await f.request('/rewards', { method: 'POST', body: { title: 'Quà chưa mở', cost: 5, active: false } });
   const device = await f.request('/device/dashboard', { device: true });
   assert.deepEqual(device.body.children, []);
-  assert.deepEqual(device.body.rewards, []);
   const parent = await f.request('/dashboard');
-  assert.equal(parent.body.all_rewards.length, 1);
+  assert.equal((await f.request('/rewards', { method: 'POST', body: { title: 'Quà', cost: 5 } })).status, 404);
   assert.equal(parent.body.all_children[0].balance, 0);
 });
 
@@ -983,4 +993,40 @@ test('dashboard exposes pending_count, awaiting_approval and farm', async t => {
   const approved = (await f.request('/dashboard')).body;
   assert.equal(approved.pending_count, 0);
   assert.equal(approved.children[0].balance, 4);
+});
+
+test('legacy reward catalog is dropped and past redemptions are kept', () => {
+  const folder = mkdtempSync(join(tmpdir(), 'bonba-test-'));
+  const filename = join(folder, 'state.sqlite');
+  const clock = () => new Date('2026-10-25T01:00:00Z');
+  let store;
+  try {
+    store = new Store(filename, clock);
+    store.run('INSERT INTO children(name) VALUES(?)', 'An');
+    store.close();
+    const raw = new DatabaseSync(filename);
+    raw.exec(`DROP TABLE redemptions;
+      CREATE TABLE rewards (id INTEGER PRIMARY KEY, title TEXT NOT NULL, cost INTEGER NOT NULL, active INTEGER NOT NULL DEFAULT 1);
+      CREATE TABLE redemptions (
+        id INTEGER PRIMARY KEY, child_id INTEGER NOT NULL REFERENCES children(id),
+        reward_id INTEGER NOT NULL REFERENCES rewards(id), title TEXT NOT NULL,
+        cost INTEGER NOT NULL, request_id TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL
+      );
+      INSERT INTO rewards VALUES (1, 'Sách', 7, 1);
+      INSERT INTO redemptions VALUES (5, 1, 1, 'Sách', 7, 'old-1', '2026-10-20T01:00:00Z');`);
+    raw.close();
+    store = new Store(filename, clock);
+    assert.equal(store.get("SELECT COUNT(*) AS n FROM sqlite_master WHERE name='rewards'").n, 0);
+    assert.deepEqual(store.all('PRAGMA table_info(redemptions)').map(column => column.name),
+      ['id', 'child_id', 'title', 'cost', 'request_id', 'created_at']);
+    assert.deepEqual({ ...store.get('SELECT * FROM redemptions') }, {
+      id: 5, child_id: 1, title: 'Sách', cost: 7, request_id: 'old-1', created_at: '2026-10-20T01:00:00Z',
+    });
+    store.credit(1, 10, 'bonus', 'Thưởng');
+    assert.equal(store.redeem(1, 'Bút màu', 4, 'new-1').id, 6);
+    assert.equal(store.balance(1), 6);
+  } finally {
+    store?.close();
+    rmSync(folder, { recursive: true });
+  }
 });

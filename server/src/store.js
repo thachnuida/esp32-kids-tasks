@@ -43,11 +43,6 @@ export class Store {
         completed_at TEXT, updated_at TEXT NOT NULL, approved_at TEXT
       );
       CREATE INDEX IF NOT EXISTS tasks_child_date ON tasks(child_id,date);
-      CREATE TABLE IF NOT EXISTS rewards (
-        id INTEGER PRIMARY KEY, title TEXT NOT NULL,
-        cost INTEGER NOT NULL CHECK(cost BETWEEN 1 AND 1000000),
-        active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0,1))
-      );
       CREATE TABLE IF NOT EXISTS ledger (
         id INTEGER PRIMARY KEY, child_id INTEGER NOT NULL REFERENCES children(id),
         amount INTEGER NOT NULL, kind TEXT NOT NULL, description TEXT NOT NULL,
@@ -55,8 +50,7 @@ export class Store {
       );
       CREATE TABLE IF NOT EXISTS redemptions (
         id INTEGER PRIMARY KEY, child_id INTEGER NOT NULL REFERENCES children(id),
-        reward_id INTEGER NOT NULL REFERENCES rewards(id), title TEXT NOT NULL,
-        cost INTEGER NOT NULL, request_id TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL
+        title TEXT NOT NULL, cost INTEGER NOT NULL, request_id TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL
       );
       CREATE TABLE IF NOT EXISTS sessions (
         token_hash TEXT PRIMARY KEY, expires_at INTEGER NOT NULL
@@ -92,6 +86,7 @@ export class Store {
     `);
     this.seedFarm();
     this.migrateSettlements();
+    this.migrateRewardCatalog();
     // The pet game (profiles, EXP, gold) was replaced by the farm; its tables carried no ledger data.
     this.db.exec('DROP TABLE IF EXISTS game_task_rewards; DROP TABLE IF EXISTS game_profiles;');
   }
@@ -115,6 +110,25 @@ export class Store {
       }
       this.run('UPDATE tasks SET approved_at=? WHERE completed=1 AND deleted=0 AND approved_at IS NULL', now);
       this.db.exec('DROP TABLE settlements');
+    });
+  }
+
+  // The reward catalog was dropped: parents now record each redemption with its own title and cost.
+  migrateRewardCatalog() {
+    this.transaction(() => {
+      if (this.all('PRAGMA table_info(redemptions)').some(column => column.name === 'reward_id')) {
+        this.db.exec(`
+          CREATE TABLE redemptions_new (
+            id INTEGER PRIMARY KEY, child_id INTEGER NOT NULL REFERENCES children(id),
+            title TEXT NOT NULL, cost INTEGER NOT NULL, request_id TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL
+          );
+          INSERT INTO redemptions_new(id,child_id,title,cost,request_id,created_at)
+            SELECT id,child_id,title,cost,request_id,created_at FROM redemptions;
+          DROP TABLE redemptions;
+          ALTER TABLE redemptions_new RENAME TO redemptions;
+        `);
+      }
+      this.db.exec('DROP TABLE IF EXISTS rewards');
     });
   }
 
@@ -457,22 +471,20 @@ export class Store {
     return child;
   }
 
-  redeem(childId, rewardId, requestId) {
+  redeem(childId, title, cost, requestId) {
     return this.transaction(() => {
       this.child(childId);
       const existing = this.get('SELECT * FROM redemptions WHERE request_id=?', requestId);
       if (existing) {
-        if (existing.child_id !== childId || existing.reward_id !== rewardId) {
+        if (existing.child_id !== childId || existing.title !== title || existing.cost !== cost) {
           throw new HttpError(409, 'Mã yêu cầu đã được dùng cho lần đổi khác.');
         }
         return existing;
       }
-      const reward = this.get('SELECT * FROM rewards WHERE id=? AND active=1', rewardId);
-      if (!reward) throw new HttpError(404, 'Quà không tồn tại hoặc đã ngừng đổi.');
-      if (this.balance(childId) < reward.cost) throw new HttpError(409, 'Chưa đủ sao để đổi quà.');
-      const id = Number(this.run(`INSERT INTO redemptions(child_id,reward_id,title,cost,request_id,created_at)
-        VALUES(?,?,?,?,?,?)`, childId, rewardId, reward.title, reward.cost, requestId, this.timestamp()).lastInsertRowid);
-      this.credit(childId, -reward.cost, 'redemption', `Đổi quà: ${reward.title}`);
+      if (this.balance(childId) < cost) throw new HttpError(409, 'Chưa đủ sao để đổi quà.');
+      const id = Number(this.run(`INSERT INTO redemptions(child_id,title,cost,request_id,created_at)
+        VALUES(?,?,?,?,?)`, childId, title, cost, requestId, this.timestamp()).lastInsertRowid);
+      this.credit(childId, -cost, 'redemption', `Đổi quà: ${title}`);
       return this.get('SELECT * FROM redemptions WHERE id=?', id);
     });
   }
@@ -488,7 +500,6 @@ export class Store {
           WHERE child_id=? AND completed=1 AND deleted=0 AND approved_at IS NULL`, child.id).total,
         tasks: this.day(child.id, selectedDate),
       })),
-      rewards: this.all('SELECT * FROM rewards WHERE active=1 ORDER BY cost,id'),
     };
   }
 
