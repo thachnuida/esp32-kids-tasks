@@ -13,8 +13,6 @@ const HORIZON = 44;          // first ground row
 const SCENE_WINDOW_MS = 10 * 60 * 1000;
 const BORDER = [58, 38, 24];
 
-/** Screen rectangle of the scene for screen half `slot` (0 = left, 1 = right). */
-export const sceneRect = slot => ({ x: slot * 240 + 12, y: 66, w: W * SCENE_SCALE, h: H * SCENE_SCALE });
 
 function rng(seed) {
   let state = createHash('sha256').update(seed).digest().readUInt32BE(0);
@@ -30,13 +28,18 @@ function rng(seed) {
 const mix = (a, b, t) => a.map((value, index) => Math.round(value + (b[index] - value) * t));
 const shade = (color, factor) => color.map(value => Math.max(0, Math.min(255, Math.round(value * factor))));
 
+// Art-pixel canvas. The full scene is W x H with ground from HORIZON down; the sky-only band
+// (farm garden window) is any size, all sky and hills, with its horizon at the bottom row.
 class Pixels {
-  constructor() { this.data = new Uint8Array(W * H * 4); }
+  constructor(w = W, h = H, horizon = HORIZON) {
+    this.w = w; this.h = h; this.horizon = horizon;
+    this.data = new Uint8Array(w * h * 4);
+  }
 
   set(x, y, color, alpha = 1) {
     x = Math.round(x); y = Math.round(y);
-    if (x < 0 || y < 0 || x >= W || y >= H) return;
-    const index = (y * W + x) * 4;
+    if (x < 0 || y < 0 || x >= this.w || y >= this.h) return;
+    const index = (y * this.w + x) * 4;
     if (alpha < 1 && this.data[index + 3]) {
       const under = [this.data[index], this.data[index + 1], this.data[index + 2]];
       color = mix(under, color, alpha);
@@ -45,7 +48,7 @@ class Pixels {
   }
 
   get(x, y) {
-    const index = (y * W + x) * 4;
+    const index = (y * this.w + x) * 4;
     return [this.data[index], this.data[index + 1], this.data[index + 2]];
   }
 
@@ -86,6 +89,7 @@ export function sceneWeather(date) {
 }
 
 function drawSky(px, phase, weather, minutes, random) {
+  const { w: W, horizon: HORIZON } = px;
   let [top, bottom] = phase.sky;
   if (weather === 'rainy') {
     top = mix(top, [96, 102, 116], 0.55);
@@ -116,7 +120,8 @@ function drawSky(px, phase, weather, minutes, random) {
   const sunUp = minutes >= 360 && minutes < 1110;
   const t = sunUp ? (minutes - 360) / 750 : ((minutes - 1110 + 1440) % 1440) / 690;
   const cx = 8 + t * (W - 16);
-  const cy = 30 - Math.sin(Math.PI * t) * 22;
+  // Arc from HORIZON - 14 (30 in the full scene) up by HORIZON - 22 (22), lower in a shorter sky.
+  const cy = HORIZON - 14 - Math.sin(Math.PI * t) * Math.max(4, HORIZON - 22);
   if (weather !== 'rainy') {
     if (sunUp) {
       px.disc(cx, cy, 4.6, [255, 214, 90]);
@@ -129,29 +134,33 @@ function drawSky(px, phase, weather, minutes, random) {
 }
 
 function drawRainbow(px) {
+  const { w: W, horizon: HORIZON } = px;
+  const radius = 34 * (HORIZON + 2) / 46;
   const colors = [[232, 70, 70], [245, 150, 60], [250, 220, 80], [100, 200, 100], [80, 150, 235], [150, 100, 220]];
   for (let y = 0; y < HORIZON; y++) {
     for (let x = 0; x < W; x++) {
-      const distance = Math.hypot(x - 54, (y - 46) * 1.15);
-      const band = Math.floor(34 - distance);
+      const distance = Math.hypot(x - W / 2, (y - HORIZON - 2) * 1.15);
+      const band = Math.floor(radius - distance);
       if (band >= 0 && band < colors.length) px.set(x, y, colors[band], 0.55);
     }
   }
 }
 
 function drawHills(px, light, theme, random) {
+  const { w: W, horizon: HORIZON } = px;
   const far = shade(theme === 'savanna' ? [150, 140, 96] : [104, 156, 120], light);
   const near = shade(theme === 'savanna' ? [170, 152, 84] : [88, 170, 100], light);
   const phase = random() * 6;
   for (let x = 0; x < W; x++) {
-    const farTop = Math.round(35 + 3 * Math.sin(x * 0.08 + phase) + 1.5 * Math.sin(x * 0.21 + phase * 2));
+    const farTop = Math.round(HORIZON - 9 + 3 * Math.sin(x * 0.08 + phase) + 1.5 * Math.sin(x * 0.21 + phase * 2));
     for (let y = farTop; y < HORIZON; y++) px.set(x, y, far);
-    const nearTop = Math.round(40 + 2 * Math.sin(x * 0.12 + phase * 3));
+    const nearTop = Math.round(HORIZON - 4 + 2 * Math.sin(x * 0.12 + phase * 3));
     for (let y = nearTop; y < HORIZON; y++) px.set(x, y, near);
   }
 }
 
 function drawClouds(px, phase, weather, window, random) {
+  const { w: W, horizon: HORIZON } = px;
   const count = weather === 'rainy' ? 6 : weather === 'cloudy' ? 5 : 3;
   const color = weather === 'rainy' ? [128, 132, 146]
     : phase.name === 'night' || phase.name === 'evening' ? [70, 74, 110]
@@ -161,7 +170,7 @@ function drawClouds(px, phase, weather, window, random) {
     const width = 10 + random() * 10;
     // Clouds drift one pixel to the right every 10 minutes and wrap around.
     const x = ((random() * (W + 30) + window) % (W + 30)) - 15;
-    const y = 4 + random() * 18;
+    const y = 4 + random() * (HORIZON * 18 / 44);
     for (const [dx, dy, r] of [[0, 2, 3], [width * 0.35, 0, 4], [width * 0.7, 1.5, 3.2], [width, 2.5, 2.4]]) {
       px.disc(x + dx, y + dy + 0.8, r, shadow);
       px.disc(x + dx, y + dy, r, color);
@@ -224,11 +233,12 @@ function drawSavannaProps(px, light, random) {
 }
 
 function drawVisitors(px, phase, weather, theme, random) {
+  const { w: W, h: H, horizon: HORIZON } = px;
   const daylight = ['dawn', 'day', 'afternoon', 'sunset'].includes(phase.name);
   if (daylight && weather !== 'rainy' && random() < 0.6) {          // birds
     const birds = 2 + Math.floor(random() * 3);
     const bx = 30 + random() * 50;
-    const by = 6 + random() * 12;
+    const by = 6 + random() * (HORIZON * 12 / 44);
     for (let i = 0; i < birds; i++) {
       const x = bx + i * 4 + random() * 2;
       const y = by + (i % 2) * 2;
@@ -237,7 +247,7 @@ function drawVisitors(px, phase, weather, theme, random) {
   }
   if (daylight && weather !== 'rainy' && theme === 'meadow' && random() < 0.6) {   // butterflies
     for (let i = 0; i < 2; i++) {
-      const x = random() < 0.5 ? 4 + random() * 18 : 86 + random() * 18;
+      const x = random() < 0.5 ? 4 + random() * 18 : W - 22 + random() * 18;
       const y = HORIZON - 8 + random() * 8;
       const wing = [[250, 160, 60], [120, 190, 250], [250, 120, 200]][Math.floor(random() * 3)];
       px.set(x - 1, y, wing); px.set(x + 1, y, wing); px.set(x, y, [60, 40, 40]);
@@ -250,7 +260,7 @@ function drawVisitors(px, phase, weather, theme, random) {
     }
   }
   if (phase.name === 'night' && weather !== 'rainy' && random() < 0.3) {   // shooting star
-    const x = 20 + random() * 60;
+    const x = 20 + random() * (W - 48);
     const y = 4 + random() * 10;
     for (let i = 0; i < 7; i++) px.set(x - i, y + i * 0.5, [255, 255, 255], 1 - i / 8);
   }
@@ -275,26 +285,36 @@ function drawFrame(px) {
 /**
  * Scene PNG (W*2 x H*2) for a screen half. `slot` 0 is a flower meadow (Cortis),
  * 1 a savanna with an acacia tree (leopard).
+ * `skyOnly: true` draws just the sky band (sky, clouds, hills, visitors; no ground, props or frame)
+ * at exactly `width` x `height` screen pixels (default 216 x 54), for the farm garden window. The
+ * art is drawn at that size (half resolution, scaled x2), never stretched.
  */
-export async function renderScene(slot, now = new Date(), { weather: forcedWeather } = {}) {
+export async function renderScene(slot, now = new Date(),
+  { weather: forcedWeather, skyOnly = false, width = W * SCENE_SCALE, height = 54 } = {}) {
   const { minutes, date } = vietnamMinutes(now);
   const phase = [...PHASES].reverse().find(item => minutes >= item.from);
   const weather = forcedWeather ?? sceneWeather(date);
   const window = Math.floor(now.getTime() / SCENE_WINDOW_MS);
   const theme = slot === 1 ? 'savanna' : 'meadow';
   const light = weather === 'rainy' ? phase.light * 0.85 : phase.light;
-  const px = new Pixels();
+  const artW = skyOnly ? Math.ceil(width / SCENE_SCALE) : W;
+  const artH = skyOnly ? Math.ceil(height / SCENE_SCALE) : H;
+  const px = skyOnly ? new Pixels(artW, artH, artH) : new Pixels();
   // Layout (stars, hills, clouds, props) stays fixed for the day; visitors change every 10 minutes.
   const daily = rng(`scene:${date}:${slot}`);
   drawSky(px, phase, weather, minutes, daily);
   if (weather === 'rainbow' && ['day', 'afternoon'].includes(phase.name)) drawRainbow(px);
   drawHills(px, light, theme, daily);
-  drawClouds(px, phase, weather, window % (W + 30), daily);
-  drawGround(px, light, theme, daily);
-  if (theme === 'savanna') drawSavannaProps(px, light, daily);
-  else drawMeadowProps(px, light, daily);
+  drawClouds(px, phase, weather, window % (artW + 30), daily);
+  if (!skyOnly) {
+    drawGround(px, light, theme, daily);
+    if (theme === 'savanna') drawSavannaProps(px, light, daily);
+    else drawMeadowProps(px, light, daily);
+  }
   drawVisitors(px, phase, weather, theme, rng(`visitors:${window}:${slot}`));
-  drawFrame(px);
-  return sharp(Buffer.from(px.data), { raw: { width: W, height: H, channels: 4 } })
-    .resize(W * SCENE_SCALE, H * SCENE_SCALE, { kernel: 'nearest' }).png().toBuffer();
+  if (!skyOnly) drawFrame(px);
+  const image = sharp(Buffer.from(px.data), { raw: { width: artW, height: artH, channels: 4 } })
+    .resize(artW * SCENE_SCALE, artH * SCENE_SCALE, { kernel: 'nearest' });
+  if (!skyOnly || (width === artW * SCENE_SCALE && height === artH * SCENE_SCALE)) return image.png().toBuffer();
+  return sharp(await image.png().toBuffer()).extract({ left: 0, top: 0, width, height }).png().toBuffer();
 }

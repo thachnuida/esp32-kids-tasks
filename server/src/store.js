@@ -674,6 +674,7 @@ export class Store {
       children: this.all(`SELECT * FROM children ${includeInactive ? '' : 'WHERE active=1'} ORDER BY id`).map(child => ({
         ...child, balance: this.balance(child.id),
         pet: this.pet(child.id),
+        farm: this.farm(child.id),
         awaiting_approval: this.get(`SELECT COALESCE(SUM(stars),0) AS total FROM tasks
           WHERE child_id=? AND completed=1 AND deleted=0 AND approved_at IS NULL`, child.id).total,
         tasks: this.day(child.id, selectedDate),

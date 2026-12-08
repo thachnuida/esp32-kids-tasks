@@ -255,3 +255,15 @@ test('zero-price seed and water are allowed on a negative balance', t => {
   assert.equal(act({ action: 'water', slot: 0 }).notice, 'Tưới xong! 💧');
   assert.equal(store.balance(1), -5);
 });
+
+test('plot views carry the planted snapshot for screen labels; snapshot children carry the farm', t => {
+  const { store } = fixture(t);
+  assert.deepEqual(['crop_name', 'sell', 'water_cost'].map(k => plotView(null, '2026-12-07')[k]), [null, 0, 0]);
+  store.farmAction(1, { action: 'plant', crop: 'carot' });
+  store.updateFarmSettings({ water_cost: 3, crops: [{ key: 'carot', seed: 2, days: 3, sell: 9 }] });
+  const plot = store.farm(1).plots[0];
+  assert.deepEqual([plot.crop_name, plot.sell, plot.water_cost], ['Cà rốt', 7, 1], 'prices from the plot snapshot');
+  const child = store.snapshot().children.find(c => c.id === 1);
+  assert.equal(child.farm.plots[0].crop, 'carot');
+  assert.equal(child.farm.cap, 10);
+});

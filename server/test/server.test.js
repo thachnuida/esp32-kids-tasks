@@ -565,8 +565,8 @@ test('game task completion grants EXP and game gold once, and returns a rendered
   assert.ok(completed.body.pet.gold >= 10 && completed.body.pet.gold <= 20);
   assert.equal(completed.body.task.completed, 1);
   assert.equal(completed.body.screen.screen_type, 'MAIN_SCREEN');
-  assert.ok(completed.body.screen.hotspots.some(item => item.body?.action === 'FEED'
-    && item.api === '/api/v1/action/interact' && item.method === 'POST'));
+  assert.ok(completed.body.screen.hotspots.some(item => item.id === `PLOT_${childId}_0`
+    && item.api === `/api/v1/screen/seeds?child=${childId}&slot=0` && item.method === 'GET'), 'farm plot hotspots');
 
   const image = await fetch(completed.body.screen.image_url);
   assert.equal(image.status, 200);
@@ -796,16 +796,7 @@ test('all hotspot requests can be executed directly and return the next screen',
   };
   const main = (await f.request('/v1/screen/main', { device: true })).body;
   assert.equal(main.screen_url, '/api/v1/screen/main');
-  for (const hotspot of main.hotspots.filter(item => item.method === 'POST')) {
-    const result = await execute(hotspot);
-    assert.equal(result.status, 200);
-    assert.equal(result.body.screen_type, 'ACTIVITY_SCREEN');
-    assert.ok(result.body.image_url);
-    assert.ok(Array.isArray(result.body.hotspots));
-    // The back button on the activity screen leads to the main screen.
-    const home = await execute(result.body.hotspots.find(item => item.id === 'BTN_BACK_HOME'));
-    assert.equal(home.body.screen_type, 'MAIN_SCREEN');
-  }
+  // The farm routes (seeds, prices, farm actions) behind the other main-screen hotspots come in Task 5.
   const tasks = await execute(main.hotspots.find(item => item.id === `BTN_TASKS_${childId}`));
   assert.equal(tasks.body.screen_type, 'TASK_SCREEN');
   const next = await execute(tasks.body.hotspots.find(item => item.id === 'BTN_NEXT_DAY'));
@@ -816,7 +807,7 @@ test('all hotspot requests can be executed directly and return the next screen',
   assert.equal(completed.status, 200);
   assert.equal(completed.body.screen_type, 'TASK_SCREEN');
   assert.equal(completed.body.date, '2026-10-27');
-  assert.equal(completed.body.pet.exp, 530);
+  assert.equal(completed.body.pet.exp, 500);
   const reloaded = await f.request(completed.body.screen_url.slice(4), { device: true });
   assert.equal(reloaded.body.screen_type, 'TASK_SCREEN');
   const back = await execute(completed.body.hotspots.find(item => item.id === 'BTN_BACK_HOME'));

@@ -1,108 +1,98 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import sharp from 'sharp';
-import { renderMainScreen } from '../src/render.js';
+import { renderMainScreen, mainScreenSvg, JPEG_MAX_BYTES } from '../src/render.js';
 
-test('main screen uses local background while retaining dynamic content and API hotspots', async () => {
-  const child = {
-    id: 1, name: 'Bé An',
-    pet: { stage: 'baby', level: 2, exp: 100, heart: 80, energy: 70, gold: 20, streak: 1 },
-  };
-  const rendered = await renderMainScreen([child], '2026-10-27');
-  const output = fileURLToPath(new URL(`..${rendered.image}`, import.meta.url));
-  const metadata = await sharp(output).metadata();
-  assert.equal(metadata.width, 480);
-  assert.equal(metadata.height, 320);
-  assert.equal(metadata.format, 'jpeg');
-
-  // The wooden divider between the halves: no scenery, sprite or bubble is drawn there.
-  const region = { left: 230, top: 80, width: 20, height: 100 };
-  const expected = await sharp(fileURLToPath(new URL('../static/assets/screens/main.jpg', import.meta.url)))
-    .resize(480, 320, { fit: 'fill' }).extract(region).removeAlpha().raw().toBuffer();
-  const actual = await sharp(output).extract(region).removeAlpha().raw().toBuffer();
-  const averageDifference = actual.reduce((sum, value, index) =>
-    sum + Math.abs(value - expected[index]), 0) / actual.length;
-  assert.ok(averageDifference < 15, `Background pixel difference: ${averageDifference}`);
-  assert.equal(rendered.hotspots.length, 4);
-  assert.equal(rendered.hotspots.find(item => item.id === 'BTN_TASKS_1').api,
-    '/api/v1/screen/tasks?child=1');
-  const updated = await renderMainScreen([{ ...child, pet: { ...child.pet, heart: 10 } }], '2026-10-27');
-  assert.notEqual(updated.image, rendered.image);
-  assert.deepEqual(updated.hotspots, rendered.hotspots);
+const empty = { state: 'empty', wilted: false, wateredToday: false, stage: null, crop: null, watered: 0, days: 0,
+  crop_name: null, sell: 0, water_cost: 0 };
+const growing = (crop, crop_name, watered, days, extra = {}) => ({
+  state: 'growing', wilted: false, wateredToday: false, stage: watered ? 'sprout' : 'seed', crop, crop_name,
+  watered, days, sell: 7, water_cost: 1, ...extra,
 });
+const kids = () => [
+  { id: 1, name: 'Bống', balance: 32, farm: { week_profit: 4, cap: 10, water_cost: 1, crops: [], plots: [
+    empty,
+    growing('carot', 'Cà rốt', 2, 3, { stage: 'young' }),
+    { ...growing('bi', 'Bí ngô', 4, 4), state: 'ripe', stage: 'ripe', sell: 10 },
+  ] } },
+  { id: 2, name: 'Bắp', balance: 27, farm: { week_profit: 7, cap: 10, water_cost: 1, crops: [], plots: [
+    { ...growing('cai', 'Rau cải', 1, 2), state: 'dead', stage: 'dead' },
+    growing('cai', 'Rau cải', 1, 2, { wateredToday: true }),
+    growing('carot', 'Cà rốt', 1, 3, { wilted: true, water_cost: 2 }),
+  ] } },
+];
+const DAY = new Date('2026-12-08T03:00:00Z');     // 10:00 Vietnam
+const NIGHT = new Date('2026-12-08T16:00:00Z');   // 23:00 Vietnam
+const file = url => fileURLToPath(new URL(`..${url}`, import.meta.url));
 
-test('pet state follows requirement priority and Vietnam night time', async () => {
-  const { petState } = await import('../src/render.js');
-  const day = new Date('2026-10-27T03:00:00Z');   // 10:00 Vietnam
-  const night = new Date('2026-10-27T15:00:00Z'); // 22:00 Vietnam
-  const pet = (stats = {}) => ({ heart: 70, energy: 70, health: 70, ...stats });
-  assert.equal(petState(pet({ health: 29 }), night), 'sick');
-  assert.equal(petState(pet({ energy: 5 }), night), 'sleep');
-  assert.equal(petState(pet({ energy: 14 }), day), 'starving');
-  assert.equal(petState(pet({ energy: 34 }), day), 'hungry');
-  assert.equal(petState(pet({ heart: 29 }), day), 'sad');
-  assert.equal(petState(pet({ heart: 54 }), day), 'bored');
-  assert.equal(petState(pet({ heart: 90, energy: 90, health: 90 }), day), 'ecstatic');
-  assert.equal(petState(pet(), day), 'happy');
-  assert.equal(petState(pet({ heart: 57 }), day), 'normal');
-  assert.equal(petState({ heart: 90, energy: 90 }, day), 'ecstatic', 'missing health counts as 100%');
-});
-
-test('each screen slot uses its own animal set, mapping 50 levels to 20 pictures', async () => {
-  const { get_animal_sprite } = await import('../src/render.js');
-  const posix = path => path.replaceAll('\\', '/');
-  assert.match(posix(get_animal_sprite(0, 12, 'hungry')), /kid0\/animal_lv05_hungry\.png$/);
-  assert.match(posix(get_animal_sprite(1, 12, 'hungry')), /kid1\/animal_lv05_hungry\.png$/);
-  assert.match(get_animal_sprite(1, 50, 'sleep'), /animal_lv20_sleep\.png$/);
-  assert.match(get_animal_sprite(1, 99, 'sleep'), /animal_lv20_sleep\.png$/);
-  assert.equal(get_animal_sprite(5, 1, 'normal'), undefined);
-});
-
-test('pet speech lines: 100-200 lines, at most 5 words, stable for 10 minutes', async () => {
-  const { PET_QUOTES, TIME_GREETINGS, pickPetQuote } = await import('../src/pet-quotes.js');
-  const lines = [...Object.values(PET_QUOTES).flat(), ...TIME_GREETINGS.flatMap(slot => slot.quotes)];
-  assert.ok(lines.length >= 100 && lines.length <= 200, `${lines.length} lines`);
-  for (const line of lines) assert.ok(line.trim().split(/\s+/).length <= 5, line);
-  for (const state of ['sick', 'sleep', 'starving', 'hungry', 'sad', 'bored', 'ecstatic', 'happy',
-    'normal', 'eating', 'playing', 'healing']) assert.ok(PET_QUOTES[state].length >= 10, state);
-
-  const at = new Date('2026-10-27T03:01:00Z');
-  const quote = pickPetQuote('hungry', 1, at);
-  assert.ok(PET_QUOTES.hungry.includes(quote));
-  assert.equal(pickPetQuote('hungry', 1, new Date('2026-10-27T03:09:59Z')), quote);
-  const morning = new Set(Array.from({ length: 300 }, (_, i) =>
-    pickPetQuote('normal', i, new Date('2026-10-27T01:00:00Z'))));
-  assert.ok([...morning].some(line => TIME_GREETINGS[0].quotes.includes(line)), 'morning greetings appear');
-});
-
-test('main screen ships pet animation frames that fit the device buffers', async () => {
-  const { renderMainScreen, ANIMATION_BYTES_LIMIT } = await import('../src/render.js');
-  const kids = [
-    { id: 1, name: 'An', balance: 1, pet: { level: 50, exp: 171500, heart: 95, energy: 95, health: 95, gold: 1 } },
-    { id: 2, name: 'Bin', balance: 1, pet: { level: 49, exp: 168000, heart: 95, energy: 95, health: 95, gold: 1 } },
-  ];
-  const rendered = await renderMainScreen(kids, '2026-10-27', { now: new Date('2026-10-27T03:00:00Z') });
-  const file = url => fileURLToPath(new URL(`..${url}`, import.meta.url));
-  const { statSync } = await import('node:fs');
-  assert.ok(statSync(file(rendered.image)).size <= 49152, 'full screen fits the 48 KB JPEG buffer');
-  // Ecstatic pets have ^^ eyes: no blink frame, so base + breathe.
-  assert.deepEqual(rendered.animations.map(item => [item.x, item.y, item.w, item.h, item.frames.length]),
-    [[60, 64, 120, 128, 2], [300, 64, 120, 128, 2]]);
-  let bytes = 0;
-  for (const frame of rendered.animations.flatMap(item => item.frames)) {
-    const metadata = await sharp(file(frame)).metadata();
-    assert.deepEqual([metadata.format, metadata.width, metadata.height], ['jpeg', 120, 128]);
-    bytes += statSync(file(frame)).size;
+test('main screen: 12 hotspots, all inside 480x320, plot actions follow plot state', async () => {
+  const rendered = await renderMainScreen(kids(), '2026-12-08', { now: DAY });
+  const metadata = await sharp(file(rendered.image)).metadata();
+  assert.deepEqual([metadata.format, metadata.width, metadata.height], ['jpeg', 480, 320]);
+  assert.equal(rendered.screen_url, '/api/v1/screen/main');
+  assert.equal(rendered.animations, undefined, 'no pet animations');
+  assert.equal(rendered.refresh_after_ms, undefined);
+  assert.equal(rendered.hotspots.length, 12);
+  for (const h of rendered.hotspots) {
+    assert.ok(h.x1 >= 0 && h.y1 >= 0 && h.x2 <= 480 && h.y2 <= 320 && h.x1 < h.x2 && h.y1 < h.y2, h.id);
   }
-  assert.ok(bytes <= ANIMATION_BYTES_LIMIT, `${bytes} frame bytes`);
-  assert.equal(new Set(rendered.animations[0].frames).size, 2, 'no duplicate frames are sent');
-  const open = await renderMainScreen([{ ...kids[0], pet: { ...kids[0].pet, heart: 57 } }], '2026-10-27',
-    { now: new Date('2026-10-27T03:00:00Z') });
-  assert.equal(open.animations[0].frames.length, 3, 'open eyes: base, breathe, blink');
+  const byId = Object.fromEntries(rendered.hotspots.map(h => [h.id, h]));
+  const action = (id, slot, act) => assert.deepEqual(
+    [byId[id].method, byId[id].api, byId[id].body], ['POST', '/api/v1/action/farm', { child: Number(id.split('_')[1]), slot, action: act }]);
+  assert.deepEqual([byId.PLOT_1_0.method, byId.PLOT_1_0.api], ['GET', '/api/v1/screen/seeds?child=1&slot=0']);
+  action('PLOT_1_1', 1, 'water');
+  action('PLOT_1_2', 2, 'sell');
+  action('PLOT_2_0', 0, 'clear');
+  action('PLOT_2_1', 1, 'water');
+  action('PLOT_2_2', 2, 'water');
+  for (const id of [1, 2]) {
+    assert.deepEqual([byId[`BTN_SEEDS_${id}`].method, byId[`BTN_SEEDS_${id}`].api], ['GET', `/api/v1/screen/seeds?child=${id}`]);
+    assert.equal(byId[`BTN_PRICES_${id}`].api, `/api/v1/screen/prices?child=${id}`);
+    assert.equal(byId[`BTN_TASKS_${id}`].api, `/api/v1/screen/tasks?child=${id}`);
+  }
+  // Layout: left garden plots at x 10/84/158, y 92-272; right garden mirrors at x + 242; buttons y 276-318.
+  assert.deepEqual([byId.PLOT_1_0.x1, byId.PLOT_1_0.y1, byId.PLOT_1_0.x2, byId.PLOT_1_0.y2], [10, 92, 80, 272]);
+  assert.deepEqual([byId.PLOT_2_2.x1, byId.PLOT_2_2.x2], [400, 470]);
+  assert.deepEqual([byId.BTN_TASKS_2.y1, byId.BTN_TASKS_2.y2], [276, 318]);
+  assert.ok(byId.BTN_SEEDS_1.x2 <= byId.BTN_PRICES_1.x1 && byId.BTN_PRICES_1.x2 <= byId.BTN_TASKS_1.x1);
 });
 
-test('pet scenery follows Vietnam time, daily weather and 10-minute visitors', async () => {
+test('week profit pill text and plot labels', async () => {
+  const svg = await mainScreenSvg(kids(), '2026-12-08');
+  for (const label of ['Lời tuần +4/10', 'Lời tuần +7/10', 'Thứ 3, 08/12/2026', 'Bống', 'Bắp', '32', '27',
+    'Trống', 'Gieo hạt', 'Cà rốt 2/3', 'Tưới -1', 'Chín!', 'Bán 10', 'Chết', 'Dọn ô', 'Cải 1/2', 'Đã tưới',
+    'Héo!', 'Tưới -2', 'HẠT', 'GIÁ', 'VIỆC']) {
+    assert.ok(svg.includes(`>${label}</text>`), label);
+  }
+});
+
+test('JPEG ≤ 47 KB at day and night', async () => {
+  for (const now of [DAY, NIGHT]) {
+    const rendered = await renderMainScreen(kids(), '2026-12-08', { now });
+    const size = statSync(file(rendered.image)).size;
+    assert.ok(size <= JPEG_MAX_BYTES, `${now.toISOString()}: ${size} bytes`);
+  }
+  const day = await renderMainScreen(kids(), '2026-12-08', { now: DAY });
+  const night = await renderMainScreen(kids(), '2026-12-08', { now: NIGHT });
+  const skyBrightness = async url => (await sharp(await sharp(file(url)).extract({ left: 12, top: 54, width: 30, height: 10 }).toBuffer())
+    .stats()).channels.slice(0, 3).reduce((sum, c) => sum + c.mean, 0) / 3;
+  assert.ok(await skyBrightness(day.image) > await skyBrightness(night.image) + 40, 'the sky follows the time of day');
+});
+
+test('notice adds refresh_after_ms 4000', async () => {
+  const plain = await renderMainScreen(kids(), '2026-12-08', { now: DAY });
+  const rendered = await renderMainScreen(kids(), '2026-12-08',
+    { now: DAY, notice: { childId: 2, text: 'Cần thêm sao, làm việc nhà nhé!' } });
+  assert.equal(rendered.refresh_after_ms, 4000);
+  assert.notEqual(rendered.image, plain.image);
+  assert.deepEqual(rendered.hotspots, plain.hotspots);
+  const svg = await mainScreenSvg(kids(), '2026-12-08', { notice: { childId: 2, text: 'Vườn đầy rồi' } });
+  assert.ok(svg.includes('>Vườn đầy rồi</text>'));
+});
+
+test('scenery follows Vietnam time, daily weather and 10-minute visitors; skyOnly draws the garden sky', async () => {
   const { renderScene, sceneWeather } = await import('../src/scene.js');
   const brightness = async png => {
     const { channels } = await sharp(png).stats();
@@ -110,10 +100,13 @@ test('pet scenery follows Vietnam time, daily weather and 10-minute visitors', a
   };
   const noon = new Date('2026-10-27T05:00:00Z');       // 12:00 Vietnam
   const midnight = new Date('2026-10-27T17:00:00Z');   // 00:00 Vietnam
-  const scene = await renderScene(0, noon, { weather: 'sunny' });
+  const sky = { skyOnly: true, width: 222, height: 54, weather: 'sunny' };
+  const scene = await renderScene(0, noon, sky);
   const metadata = await sharp(scene).metadata();
-  assert.deepEqual([metadata.width, metadata.height], [216, 124]);
-  assert.ok(await brightness(scene) > await brightness(await renderScene(0, midnight, { weather: 'sunny' })) + 40,
+  assert.deepEqual([metadata.width, metadata.height], [222, 54]);
+  assert.deepEqual((await sharp(await renderScene(0, noon, { weather: 'sunny' })).metadata()).width, 216,
+    'the full scene keeps its size');
+  assert.ok(await brightness(scene) > await brightness(await renderScene(0, midnight, sky)) + 40,
     'night is much darker than noon');
 
   assert.ok(['sunny', 'cloudy', 'rainy', 'rainbow'].includes(sceneWeather('2026-10-27')));
@@ -122,9 +115,9 @@ test('pet scenery follows Vietnam time, daily weather and 10-minute visitors', a
     sceneWeather(new Date(Date.UTC(2026, 0, 1 + day)).toISOString().slice(0, 10))));
   assert.ok(days.size >= 3, 'weather varies between days');
 
-  // Stable inside a 10-minute window (cacheable), different between windows and pets.
-  const same = await renderScene(0, new Date('2026-10-27T05:09:00Z'), { weather: 'sunny' });
+  // Stable inside a 10-minute window (cacheable), different between windows and gardens.
+  const same = await renderScene(0, new Date('2026-10-27T05:09:00Z'), sky);
   assert.ok(scene.equals(same));
-  assert.ok(!scene.equals(await renderScene(0, new Date('2026-10-27T05:30:00Z'), { weather: 'sunny' })));
-  assert.ok(!scene.equals(await renderScene(1, noon, { weather: 'sunny' })), 'each pet has its own scenery');
+  assert.ok(!scene.equals(await renderScene(0, new Date('2026-10-27T05:30:00Z'), sky)));
+  assert.ok(!scene.equals(await renderScene(1, noon, sky)), 'each garden has its own sky');
 });

@@ -6,7 +6,12 @@ import { fileURLToPath } from 'node:url';
 import sharp from 'sharp';
 import { pickPetQuote } from './pet-quotes.js';
 import { animalForm } from './progression.js';
-import { renderScene, sceneRect } from './scene.js';
+import { renderScene } from './scene.js';
+import { FONT_SIZE, FONT_SIZE_SMALL, gameText, loadFonts, textBaseline } from './fonts.js';
+import { weekday } from './time.js';
+
+// Register the game font before any SVG text is rendered in this process (see fonts.js).
+await loadFonts();
 
 const serverDirectory = fileURLToPath(new URL('../', import.meta.url));
 const renderDirectory = join(serverDirectory, 'static', 'renders');
@@ -99,8 +104,6 @@ const PET_STATE_RULES = [
   ['happy', pet => Math.min(pet.heart, pet.energy, pet.health) >= 60],
 ];
 export const REACTION_STATES = { FEED: 'eating', PLAY: 'playing', HEAL: 'healing' };
-// How long a reaction (eating/playing/healing) stays before the device refreshes.
-export const REACTION_DISPLAY_MS = 8000;
 export const JPEG_QUALITY = 80;
 // The firmware's JPEG buffer is 48 KB; busy scenes drop quality until the screen fits.
 export const JPEG_MAX_BYTES = 47 * 1024;
@@ -110,8 +113,6 @@ export const ANIMATION_INTERVAL_MS = 1000;
 // Must fit the firmware's preallocated frame arena (kFrameArenaBytes in esp32/src/main.cpp).
 export const ANIMATION_BYTES_LIMIT = 40 * 1024;
 const ANIMATION_FRAMES = 3;
-// Region each frame covers: the speech-bubble gap plus the 120x120 sprite, per screen half.
-const petRegion = index => ({ x: index * 240 + 60, y: 64, w: 120, h: 128 });
 
 function isNightInVietnam(now) {
   const local = new Date(now.getTime() + 7 * 60 * 60 * 1000);
@@ -180,19 +181,6 @@ function speechBubble(centerX, text) {
   </g>`;
 }
 
-function meter(x, y, label, value, color, width = 86) {
-  return `  
-    <rect x="${x}" y="${y + 5}" width="${width}" height="8" rx="4" fill="#e8e7e1"/>
-    <rect x="${x}" y="${y + 5}" width="${Math.round(width * Math.max(0, Math.min(100, value)) / 100)}" height="8" rx="4" fill="${color}"/>
-    
-    `;
-}
-
-function button(x, y, label, fill, textColor = '#fff', w = 51) {
-  return `<rect x="${x}" y="${y}" width="${w}" height="31" rx="9" fill="${fill}"/>
-    <text x="${x + w / 2}" y="${y + 20}" text-anchor="middle" class="button" fill="${textColor}">${escapeXml(label)}</text>`;
-}
-
 /**
  * Write text at center of the box in vertical and horizontal alignment
  * @param {*} box The bounding box to center the text within
@@ -209,148 +197,202 @@ function centerText(box, text, options = {}) {
   return result;
 }
 
-function rightText(box, text, options = {}) {
-  const { fontSize = 16, color = '#000', fontWeight = 'normal' } = options;
-  const x = box.x + box.width;
-  const y = box.y + box.height / 2 + fontSize / 2;
-  const result = `<text x="${x}" y="${y}" text-anchor="end" style="fill:${color};font-size:${fontSize}px;font-weight:${fontWeight}">${escapeXml(text)}</text>`;
-  return result;
-}
+// ---------- Farm main screen (spec §6) ----------
+// Composition follows the approved mock (static/assets/farm/gen_farm.mjs, preview_main.png):
+// opaque gutter, top bar, per garden the scene.js sky under the garden frame, the "Lời tuần" pill,
+// three plots (soil, plant sprite, plot frame with label plates), the button bar, then one SVG
+// layer with all text. Garden g sits at x 2 / 244, y 24 (234x294).
+const farmAsset = name => join(serverDirectory, 'static', 'assets', 'farm', `${name}.png`);
+const GUTTER = { r: 43, g: 29, b: 18 };
+const BROWN = '#5a3a1a';
+const WATER_TEXT = '#a8dcff';
+const GARDEN_Y = 24;
+const PLOT_Y = 92;
+const PLOT_W = 70;
+const PLOT_H = 180;
+const PLATE_TEXT_MAX = 66;          // text that fits a plot label plate
+const SKY = { dx: 6, dy: 6, width: 222, height: 54 };
+const NOTICE_REFRESH_MS = 4000;
+const gardenX = slot => (slot ? 244 : 2);
+const plotX = (slot, plot) => gardenX(slot) + 8 + plot * 74;
+const buttonX = (slot, button) => gardenX(slot) + 8 + button * 74;
+const BUTTONS = [
+  { label: 'HẠT', id: 'SEEDS', icon: 'icon_seed', api: id => `/api/v1/screen/seeds?child=${id}` },
+  { label: 'GIÁ', id: 'PRICES', icon: 'icon_price', api: id => `/api/v1/screen/prices?child=${id}` },
+  { label: 'VIỆC', id: 'TASKS', icon: 'icon_tasks', api: id => `/api/v1/screen/tasks?child=${id}` },
+];
+// Short plate names for crops whose full name does not fit ("Rau cải 1/2" is too wide).
+const CROP_SHORT_NAMES = { cai: 'Cải', carot: 'Cà rốt', bi: 'Bí' };
+const DAYS_OF_WEEK = ['Chủ nhật', 'Thứ 2', 'Thứ 3', 'Thứ 4', 'Thứ 5', 'Thứ 6', 'Thứ 7'];
 
-function leftText(box, text, options = {}) {
-  const { fontSize = 16, color = '#000', fontWeight = 'normal' } = options;
-  const x = box.x;
-  const y = box.y + box.height / 2 + fontSize / 2;
-  const result = `<text x="${x}" y="${y}" text-anchor="start" style="fill:${color};font-size:${fontSize}px;font-weight:${fontWeight}">${escapeXml(text)}</text>`;
-  return result;
-}
-
-function writeText(position = 'right' | 'left' | 'center', box, text, options = {}) {
-  if (position === 'right') {
-    return rightText(box, text, options);
-  } else if (position === 'left') {
-    return leftText(box, text, options);
-  } else {
-    return centerText(box, text, options);
+const textWidths = new Map();
+/** Width in pixels of one line of game text (trimmed render), cached per text and size. */
+async function textWidth(text, size = FONT_SIZE) {
+  const key = `${size}|${text}`;
+  if (!textWidths.has(key)) {
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="480" height="60"><rect width="480" height="60" fill="#fff"/>`
+      + `${gameText(10, 40, text, { size, fill: '#000', anchor: 'start' })}</svg>`;
+    textWidths.set(key, sharp(Buffer.from(svg)).trim({ background: '#fff' }).toBuffer({ resolveWithObject: true })
+      .then(({ info }) => info.width));
   }
+  return textWidths.get(key);
+}
+
+let icons12;
+/** 12px inline icons (the 24px icons halved with nearest neighbour). */
+function smallIcons() {
+  icons12 ??= Promise.all(['icon_star', 'icon_drop'].map(name =>
+    sharp(farmAsset(name)).resize(12, 12, { kernel: 'nearest' }).png().toBuffer()))
+    .then(([star, drop]) => ({ star, drop }));
+  return icons12;
+}
+
+function formatScreenDate(selectedDate) {
+  const day = String(selectedDate).slice(0, 10);
+  const [year, month, date] = day.split('-');
+  return `${DAYS_OF_WEEK[weekday(day)]}, ${date}/${month}/${year}`;
+}
+
+/** Labels, sprites and tap target of one plot, from its store.farm plot view. */
+function plotLook(plot, childId, slot) {
+  const crop = plot.crop;
+  const tap = action => ({ api: '/api/v1/action/farm', method: 'POST', body: { child: childId, slot, action } });
+  const water = { text: `Tưới -${plot.water_cost}`, star: true };
+  switch (plot.state) {
+    case 'ripe':
+      return { soil: 'wet', sprite: `crop_${crop}_ripe`, top: 'Chín!', bottom: { text: `Bán ${plot.sell}`, star: true },
+        hotspot: tap('sell') };
+    case 'dead':
+      return { soil: 'dry', sprite: 'dead', top: 'Chết', bottom: { text: 'Dọn ô' }, hotspot: tap('clear') };
+    case 'growing': {
+      const sprite = plot.wilted ? `crop_${crop}_wilted` : plot.stage === 'seed' ? 'seed' : `crop_${crop}_${plot.stage}`;
+      return { soil: plot.wateredToday ? 'wet' : 'dry', sprite, top: plot.wilted ? 'Héo!' : null,
+        bottom: plot.wateredToday ? { text: 'Đã tưới', drop: true } : water, hotspot: tap('water') };
+    }
+    default:
+      return { soil: 'dry', sprite: null, top: 'Trống', bottom: { text: 'Gieo hạt' },
+        hotspot: { api: `/api/v1/screen/seeds?child=${childId}&slot=${slot}`, method: 'GET' } };
+  }
+}
+
+async function growingLabel(plot) {
+  const progress = `${plot.watered}/${plot.days}`;
+  const full = `${plot.crop_name ?? CROP_SHORT_NAMES[plot.crop] ?? plot.crop} ${progress}`;
+  if (await textWidth(full, FONT_SIZE_SMALL) <= PLATE_TEXT_MAX) return full;
+  const short = CROP_SHORT_NAMES[plot.crop] ?? String(plot.crop_name ?? plot.crop).split(' ')[0];
+  return `${short} ${progress}`;
+}
+
+/** Notice lines: one line if it fits the box, otherwise split into two balanced lines. */
+async function noticeLines(text) {
+  if (await textWidth(text) <= 196) return [text];
+  const words = text.split(' ');
+  let best = [text];
+  let bestWidth = Infinity;
+  for (let cut = 1; cut < words.length; cut++) {
+    const lines = [words.slice(0, cut).join(' '), words.slice(cut).join(' ')];
+    const widest = Math.max(...await Promise.all(lines.map(line => textWidth(line))));
+    if (widest < bestWidth) { best = lines; bestWidth = widest; }
+  }
+  return best;
 }
 
 /**
- * @param {object} [options]
- * @param {{childId: number, action: string}} [options.reaction] Interaction that just succeeded;
- *   that child's pet shows the matching reaction sprite (eating/playing/healing) for this render only.
- * @param {Date} [options.now] Clock used for the night (sleep) check.
+ * Builds the main screen: image layers (sharp composite inputs, before the text), the SVG text
+ * overlay and the hotspots. Children beyond two are not shown.
  */
-export async function renderMainScreen(children, selectedDate, { reaction, now = new Date() } = {}) {
-  // Convert Date to format "Thứ 2, <day>/<month>/<year>"
-  const daysOfWeek = ['Chủ nhật', 'Thứ 2', 'Thứ 3', 'Thứ 4', 'Thứ 5', 'Thứ 6', 'Thứ 7'];
-  selectedDate = new Date(selectedDate);
-  const dayOfWeek = daysOfWeek[selectedDate.getDay()];
-  const formattedDate = `${dayOfWeek}, ${selectedDate.getDate()}/${selectedDate.getMonth() + 1}/${selectedDate.getFullYear()}`;
-  const background = await sharp(join(serverDirectory, 'static', 'assets', 'screens', 'main.jpg'))
-    .resize(width, height, { fit: 'fill' }).jpeg().toBuffer();
+async function mainScreenPlan(children, selectedDate, { now = new Date(), notice } = {}) {
+  await loadFonts();
+  const { star, drop } = await smallIcons();
   const visible = children.slice(0, 2);
-  const reactionShown = visible.some(child => reaction && reaction.childId === child.id
-    && REACTION_STATES[reaction.action]);
-  const states = visible.map(child => (reaction && reaction.childId === child.id
-    && REACTION_STATES[reaction.action]) || petState(child.pet, now));
-  const spriteFrames = await Promise.all(visible.map((child, index) =>
-    petSpriteFrames(index, child.pet, states[index])));
-  const kidContentBoxes = [
-    // Kid 1
-    {
-      name: { x: 74, y: 14, width: 55, height: 19 },
-      star: { x: 33, y: 14, width: 32, height: 19 },
-      gold: { x: 186, y: 47, width: 30, height: 14 },
-      level: { x: 15, y: 49, width: 176, height: 14 },
-      heart: { x: 45, y: 195, width: 171, height: 17 },
-      energy: { x: 45, y: 217, width: 171, height: 17 },
-      health: { x: 45, y: 238, width: 171, height: 17 }
-    },
-    // Kid 2
-    {
-      name: { x: 351, y: 14, width: 55, height: 19 },
-      star: { x: 416, y: 14, width: 32, height: 19 },
-      gold: { x: 261, y: 47, width: 30, height: 14 },
-      level: { x: 289, y: 49, width: 176, height: 14 },
-      heart: { x: 282, y: 195, width: 171, height: 17 },
-      energy: { x: 282, y: 217, width: 171, height: 17 },
-      health: { x: 282, y: 238, width: 171, height: 17 }
-    }
-
-  ];
-
-  const content = visible.map((child, index) => {
-    const left = index * 240;
-    const pet = child.pet;
-    return `
-      ${centerText(kidContentBoxes[index].star, escapeXml(child.balance), { fontSize: 14, color: '#fff', fontWeight: 'bold' })}
-      ${centerText(kidContentBoxes[index].name, escapeXml(child.name), { fontSize: 14, color: '#fff', fontWeight: 'bold' })}
-      ${writeText(index == 0 ? 'right' : 'left', kidContentBoxes[index].gold, escapeXml(child.pet.gold), { fontSize: 14, color: '#facc00', fontWeight: 'bold' })}
-      
-      ${writeText(index == 0 ? 'left' : 'right', kidContentBoxes[index].level, 'Cấp độ: ' + pet.level + ' | Exp: ' + pet.exp, { fontSize: 14, color: '#facc00', fontWeight: 'bold' })}
-
-
-      ${meter(kidContentBoxes[index].heart.x, kidContentBoxes[index].heart.y, 'Tim', pet.heart, '#ed7186', kidContentBoxes[index].heart.width)}
-      ${meter(kidContentBoxes[index].energy.x, kidContentBoxes[index].energy.y, 'NL', pet.energy, '#54b990', kidContentBoxes[index].energy.width)}
-      ${meter(kidContentBoxes[index].health.x, kidContentBoxes[index].health.y, 'HP', pet.health ?? 100, '#4caf50', kidContentBoxes[index].health.width)}
-
-
-      
-      `;
-  }).join('');
-
+  const layers = [{ input: farmAsset('topbar'), left: 0, top: 0 }];
+  const texts = [gameText(240, textBaseline(2, 20), formatScreenDate(selectedDate), { outline: true })];
   const hotspots = [];
-  visible.forEach((child, index) => {
-    const left = index == 0 ? 23 : 261;
-    const suffix = child.id;
-    const buttons = [
-      ['FEED', left], ['PLAY', left + 51],
-      ['HEAL', left + 100], ['TASKS', left + 152],
-    ];
-    for (const [name, x] of buttons) {
-      hotspots.push({ id: `BTN_${name}_${suffix}`, x1: x, y1: 260, x2: x + 43, y2: 307,
-        ...(name === 'TASKS'
-          ? { api: `/api/v1/screen/tasks?child=${child.id}`, method: 'GET' }
-          : { api: '/api/v1/action/interact', method: 'POST', body: { child: child.id, action: name } }),
-      });
+  const skies = await Promise.all([0, 1].map(slot =>
+    renderScene(slot, now, { skyOnly: true, width: SKY.width, height: SKY.height })));
+  for (const slot of [0, 1]) {
+    const gx = gardenX(slot);
+    layers.push({ input: skies[slot], left: gx + SKY.dx, top: GARDEN_Y + SKY.dy },
+      { input: farmAsset('garden_frame'), left: gx, top: GARDEN_Y });
+    const child = visible[slot];
+    if (!child) continue;
+    const farm = child.farm ?? {};
+    // Top bar: star balance at the outer edge, name next to it.
+    texts.push(gameText(slot ? 457 : 31, textBaseline(2, 20), String(child.balance ?? 0), { outline: true }),
+      gameText(slot ? 390 : 90, textBaseline(2, 20), String(child.name), { outline: true }));
+    layers.push({ input: star, left: slot ? 432 : 6, top: 6 });
+    // "Lời tuần +x/cap ⭐" pill centred on the sky.
+    const pill = `Lời tuần +${farm.week_profit ?? 0}/${farm.cap ?? 0}`;
+    const pillWidth = await textWidth(pill, FONT_SIZE - 1);
+    const pillX = gx + 117 - Math.round((pillWidth + 14) / 2);
+    layers.push({ input: farmAsset('pill'), left: gx + 47, top: GARDEN_Y + 6 },
+      { input: star, left: pillX + pillWidth + 2, top: GARDEN_Y + 11 });
+    texts.push(gameText(pillX, textBaseline(GARDEN_Y + 6, 22, FONT_SIZE - 1), pill,
+      { size: FONT_SIZE - 1, fill: BROWN, anchor: 'start' }));
+    for (let plotSlot = 0; plotSlot < 3; plotSlot++) {
+      const plot = farm.plots?.[plotSlot] ?? { state: 'empty' };
+      const look = plotLook(plot, child.id, plotSlot);
+      const px = plotX(slot, plotSlot);
+      layers.push({ input: farmAsset(`soil_${look.soil}`), left: px, top: PLOT_Y });
+      if (look.sprite) layers.push({ input: farmAsset(look.sprite), left: px + 3, top: PLOT_Y + 70 });
+      layers.push({ input: farmAsset('plot_frame'), left: px, top: PLOT_Y });
+      const top = look.top ?? await growingLabel(plot);
+      texts.push(gameText(px + 35, textBaseline(PLOT_Y, 22, FONT_SIZE_SMALL), top, { size: FONT_SIZE_SMALL, outline: true }));
+      const { text, star: withStar, drop: withDrop } = look.bottom;
+      const width = await textWidth(text, FONT_SIZE_SMALL);
+      const bx = px + 35 - Math.round((width + (withStar || withDrop ? 14 : 0)) / 2);
+      const baseline = textBaseline(PLOT_Y + 158, 22, FONT_SIZE_SMALL);
+      if (withDrop) {
+        layers.push({ input: drop, left: bx, top: PLOT_Y + 163 });
+        texts.push(gameText(bx + 14, baseline, text, { size: FONT_SIZE_SMALL, fill: WATER_TEXT, anchor: 'start', outline: true }));
+      } else {
+        texts.push(gameText(bx, baseline, text, { size: FONT_SIZE_SMALL, anchor: 'start', outline: true }));
+        if (withStar) layers.push({ input: star, left: bx + width + 2, top: PLOT_Y + 163 });
+      }
+      hotspots.push({ id: `PLOT_${child.id}_${plotSlot}`, x1: px, y1: PLOT_Y, x2: px + PLOT_W, y2: PLOT_Y + PLOT_H,
+        ...look.hotspot });
     }
-  });
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">
-    <style>text{font-family:Arial,sans-serif;fill:#283444}.small{font-size:10px;fill:#586674}.name{font-size:17px;font-weight:bold}.button{font-size:10px;font-weight:bold}</style>
-
-    <image width="480" height="320" href="data:image/jpeg;base64,${background.toString('base64')}"/>
-    
-    ${centerText({ x: 146, y: 16, width: 186, height: 19 }, formattedDate, { fontSize: 15, color: '#FFFFFF', fontWeight: 'bold' })}
-    ${content || '<text x="240" y="165" text-anchor="middle">Chưa có hồ sơ trẻ</text>'}
-  </svg>`;
-  // 80x80 pixel art scaled x1.5 (one 2px art pixel -> 3px), centred in each half between level text and meters.
-  // Bubbles go on a separate layer above the sprites so props at the top of a sprite never hide them.
-  const bubbles = visible.map((child, index) =>
-    speechBubble(index * 240 + 120, pickPetQuote(states[index], child.id, now))).join('');
-  const overlay = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">${bubbles}</svg>`;
-
-  // Scenery behind each pet (time of day + seeded randomness), then the pets once per animation
-  // frame (pets without that frame keep frame 0).
-  const scenes = await Promise.all(visible.map(async (child, index) => ({
-    input: await renderScene(index, now), left: sceneRect(index).x, top: sceneRect(index).y,
-  })));
-  const base = await sharp(Buffer.from(svg)).resize(width, height).composite(scenes).png().toBuffer();
-  const frameCount = Math.max(1, ...spriteFrames.map(frames => frames.length));
-  const screens = [];
-  for (let frame = 0; frame < frameCount; frame++) {
-    screens.push(await composeScreen(base, spriteFrames.map((frames, index) => ({
-      input: frames[frame] ?? frames[0], left: index * 240 + 60, top: 70, width: 120, height: 120,
-    })), overlay));
+    layers.push({ input: farmAsset('button_bar'), left: gx + 6, top: GARDEN_Y + 250 });
+    BUTTONS.forEach((button, index) => {
+      const bx = buttonX(slot, index);
+      layers.push({ input: farmAsset(button.icon), left: bx + 4, top: GARDEN_Y + 254 });
+      texts.push(gameText(bx + 48, textBaseline(GARDEN_Y + 251, 32), button.label, { fill: BROWN }));
+      hotspots.push({ id: `BTN_${button.id}_${child.id}`, x1: bx, y1: 276, x2: bx + 70, y2: 318,
+        api: button.api(child.id), method: 'GET' });
+    });
+    if (notice && notice.childId === child.id && notice.text) {
+      const top = 154;
+      layers.push({ input: farmAsset('notice_box'), left: gx + 9, top });
+      const lines = await noticeLines(String(notice.text));
+      lines.forEach((line, index) => texts.push(gameText(gx + 117,
+        textBaseline(top + (lines.length === 1 ? 0 : 6 + index * 22), lines.length === 1 ? 56 : 22), line, { fill: BROWN })));
+    }
   }
-  const image = await saveJpeg(await jpegWithin(JPEG_MAX_BYTES, quality => sharp(screens[0]).jpeg({ quality })));
+  if (!visible.length) texts.push(gameText(240, 170, 'Chưa có hồ sơ trẻ', { outline: true }));
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}">${texts.join('')}</svg>`;
+  return { layers, svg, hotspots };
+}
 
-  const animations = await buildAnimations(screens, visible.map((child, index) => ({
-    id: `PET_${child.id}`, region: petRegion(index), frameCount: spriteFrames[index].length,
-  })));
-  return { image, hotspots, screen_url: '/api/v1/screen/main', animations,
-    ...(reactionShown ? { refresh_after_ms: REACTION_DISPLAY_MS } : {}) };
+/** The main screen's text overlay (SVG), for tests. */
+export async function mainScreenSvg(children, selectedDate, options = {}) {
+  return (await mainScreenPlan(children, selectedDate, options)).svg;
+}
 
+/**
+ * Farm main screen for up to two children. Each child carries `farm` (store.farm) and `balance`.
+ * @param {object} [options]
+ * @param {Date} [options.now] Clock for the sky (time of day, weather, visitors).
+ * @param {{childId: number, text: string}} [options.notice] Short message drawn over that child's
+ *   garden; the device refreshes after 4 s to clear it.
+ */
+export async function renderMainScreen(children, selectedDate, { now = new Date(), notice } = {}) {
+  const { layers, svg, hotspots } = await mainScreenPlan(children, selectedDate, { now, notice });
+  const screen = await sharp({ create: { width, height, channels: 3, background: GUTTER } })
+    .composite([...layers, { input: Buffer.from(svg), left: 0, top: 0 }]).png().toBuffer();
+  const image = await saveJpeg(await jpegWithin(JPEG_MAX_BYTES, quality => sharp(screen).jpeg({ quality })));
+  const noticeShown = Boolean(notice?.text) && children.slice(0, 2).some(child => child.id === notice.childId);
+  return { image, hotspots, screen_url: '/api/v1/screen/main',
+    ...(noticeShown ? { refresh_after_ms: NOTICE_REFRESH_MS } : {}) };
 }
 
 /**

@@ -13,11 +13,14 @@ export { addDays };
 
 export function plotView(plot, today) {
   if (!plot) {
-    return { state: 'empty', wilted: false, wateredToday: false, stage: null, crop: null, watered: 0, days: 0 };
+    return { state: 'empty', wilted: false, wateredToday: false, stage: null, crop: null, watered: 0, days: 0,
+      crop_name: null, sell: 0, water_cost: 0 };
   }
   const base = {
     wateredToday: plot.last_watered_date === today,
     crop: plot.crop, watered: plot.watered, days: plot.days,
+    // Prices and name as planted (the plot's snapshot), for the screen labels.
+    crop_name: plot.crop_name ?? null, sell: plot.sell ?? 0, water_cost: plot.water_cost ?? 0,
   };
   const ripe = plot.watered >= plot.days && plot.last_watered_date < today;
   if (ripe) return { ...base, state: 'ripe', wilted: false, stage: 'ripe' };
