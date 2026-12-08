@@ -1,6 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { randomInt } from 'node:crypto';
 import { addDays, localDate, weekStart, weekday } from './time.js';
+import { DEFAULT_CROPS, DEFAULT_WATER_COST, DEFAULT_WEEKLY_CAP, PLOTS, plotView, sellPayout } from './farm.js';
 import { animalForm, levelForExp, petStage, taskExp } from './progression.js';
 
 const vietnamClockFormatter = new Intl.DateTimeFormat('en-GB', {
@@ -90,7 +91,31 @@ export class Store {
         exp INTEGER NOT NULL, gold INTEGER NOT NULL, created_at TEXT NOT NULL,
         active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0,1))
       );
+      CREATE TABLE IF NOT EXISTS farm_settings (
+        id INTEGER PRIMARY KEY CHECK(id=1),
+        water_cost INTEGER NOT NULL, weekly_cap INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS farm_crops (
+        key TEXT PRIMARY KEY, name TEXT NOT NULL, seed INTEGER NOT NULL,
+        days INTEGER NOT NULL, sell INTEGER NOT NULL, position INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS farm_plots (
+        child_id INTEGER NOT NULL REFERENCES children(id),
+        slot INTEGER NOT NULL CHECK(slot BETWEEN 0 AND 2),
+        crop TEXT NOT NULL, crop_name TEXT NOT NULL, seed INTEGER NOT NULL,
+        days INTEGER NOT NULL, sell INTEGER NOT NULL, water_cost INTEGER NOT NULL,
+        planted_date TEXT NOT NULL, watered INTEGER NOT NULL,
+        last_watered_date TEXT, last_care TEXT NOT NULL, cost_paid INTEGER NOT NULL,
+        PRIMARY KEY(child_id, slot)
+      );
+      CREATE TABLE IF NOT EXISTS farm_sales (
+        id INTEGER PRIMARY KEY, child_id INTEGER NOT NULL REFERENCES children(id),
+        crop TEXT NOT NULL, sell INTEGER NOT NULL, cost INTEGER NOT NULL,
+        profit INTEGER NOT NULL, payout INTEGER NOT NULL,
+        week_start TEXT NOT NULL, created_at TEXT NOT NULL
+      );
     `);
+    this.seedFarm();
     this.migrateSettlements();
     this.transaction(() => {
       const schema = this.get("SELECT sql FROM sqlite_master WHERE name='game_profiles'").sql;
@@ -162,6 +187,136 @@ export class Store {
   run(sql, ...args) { return this.db.prepare(sql).run(...args); }
   timestamp() { return this.clock().toISOString(); }
   today() { return localDate(this.clock()); }
+
+  seedFarm() {
+    this.run('INSERT OR IGNORE INTO farm_settings(id,water_cost,weekly_cap) VALUES(1,?,?)',
+      DEFAULT_WATER_COST, DEFAULT_WEEKLY_CAP);
+    if (this.get('SELECT COUNT(*) AS n FROM farm_crops').n === 0) {
+      DEFAULT_CROPS.forEach((c, i) => this.run(
+        'INSERT INTO farm_crops(key,name,seed,days,sell,position) VALUES(?,?,?,?,?,?)',
+        c.key, c.name, c.seed, c.days, c.sell, i));
+    }
+  }
+
+  farmCrops() {
+    return this.all('SELECT key,name,seed,days,sell FROM farm_crops ORDER BY position');
+  }
+
+  farmSettings() {
+    const s = this.get('SELECT water_cost,weekly_cap FROM farm_settings WHERE id=1');
+    return { water_cost: s.water_cost, weekly_cap: s.weekly_cap, crops: this.farmCrops() };
+  }
+
+  updateFarmSettings(data) {
+    const bad = message => new HttpError(400, message);
+    const intIn = (v, lo, hi, label) => {
+      if (!Number.isInteger(v) || v < lo || v > hi) throw bad(`${label} phải là số nguyên từ ${lo} đến ${hi}.`);
+      return v;
+    };
+    if (!data || typeof data !== 'object' || Array.isArray(data)) throw bad('Dữ liệu không hợp lệ.');
+    for (const k of Object.keys(data)) {
+      if (!['water_cost', 'weekly_cap', 'crops'].includes(k)) throw bad(`Không có mục "${k}".`);
+    }
+    if (data.crops !== undefined && !Array.isArray(data.crops)) throw bad('Danh sách cây không hợp lệ.');
+    return this.transaction(() => {
+      if (data.water_cost !== undefined) {
+        this.run('UPDATE farm_settings SET water_cost=? WHERE id=1', intIn(data.water_cost, 0, 100, 'Giá tưới'));
+      }
+      if (data.weekly_cap !== undefined) {
+        this.run('UPDATE farm_settings SET weekly_cap=? WHERE id=1', intIn(data.weekly_cap, 0, 1000, 'Mức lời tối đa'));
+      }
+      for (const c of data.crops ?? []) {
+        if (!c || typeof c !== 'object') throw bad('Cây không hợp lệ.');
+        for (const k of Object.keys(c)) {
+          if (!['key', 'seed', 'days', 'sell'].includes(k)) throw bad(`Không có mục "${k}".`);
+        }
+        if (typeof c.key !== 'string' || !this.get('SELECT 1 FROM farm_crops WHERE key=?', c.key)) throw bad('Không có loại cây này.');
+        this.run('UPDATE farm_crops SET seed=?, days=?, sell=? WHERE key=?',
+          intIn(c.seed, 0, 100, 'Giá hạt'), intIn(c.days, 1, 14, 'Số ngày'), intIn(c.sell, 0, 1000, 'Giá bán'), c.key);
+      }
+      return this.farmSettings();
+    });
+  }
+
+  farmWeekProfit(childId, today) {
+    return this.get('SELECT COALESCE(SUM(profit),0) AS p FROM farm_sales WHERE child_id=? AND week_start=?',
+      childId, weekStart(today)).p;
+  }
+
+  farm(childId) {
+    this.child(childId);
+    const today = this.today();
+    const rows = this.all('SELECT * FROM farm_plots WHERE child_id=?', childId);
+    const settings = this.farmSettings();
+    return {
+      plots: Array.from({ length: PLOTS }, (_, slot) =>
+        plotView(rows.find(r => r.slot === slot) ?? null, today)),
+      week_profit: this.farmWeekProfit(childId, today),
+      cap: settings.weekly_cap,
+      water_cost: settings.water_cost,
+      crops: settings.crops,
+    };
+  }
+
+  farmAction(childId, input) {
+    const bad = message => new HttpError(400, message);
+    const { slot, action, crop } = input ?? {};
+    if (!['plant', 'water', 'sell', 'clear'].includes(action)) throw bad('Hành động không hợp lệ.');
+    if (slot !== undefined && (!Number.isInteger(slot) || slot < 0 || slot >= PLOTS)) throw bad('Ô đất không hợp lệ.');
+    if (action !== 'plant' && slot === undefined) throw bad('Thiếu ô đất.');
+    this.child(childId);
+    const cropRow = action === 'plant' ? (typeof crop === 'string' ? this.get('SELECT * FROM farm_crops WHERE key=?', crop) : null) : null;
+    if (action === 'plant' && !cropRow) throw bad('Không có loại cây này.');
+    const notice = this.transaction(() => {
+      const today = this.today();
+      const settings = this.farmSettings();
+      if (action === 'plant') {
+        let target = slot;
+        if (target === undefined) {
+          const used = new Set(this.all('SELECT slot FROM farm_plots WHERE child_id=?', childId).map(r => r.slot));
+          target = [...Array(PLOTS).keys()].find(i => !used.has(i));
+          if (target === undefined) return 'Vườn đầy rồi!';
+        } else if (this.get('SELECT 1 FROM farm_plots WHERE child_id=? AND slot=?', childId, target)) {
+          return 'Ô này đã có cây rồi!';
+        }
+        if (this.balance(childId) < cropRow.seed) return 'Cần thêm sao, làm việc nhà nhé!';
+        this.run(`INSERT INTO farm_plots(child_id,slot,crop,crop_name,seed,days,sell,water_cost,planted_date,
+          watered,last_watered_date,last_care,cost_paid) VALUES(?,?,?,?,?,?,?,?,?,0,NULL,?,?)`,
+        childId, target, cropRow.key, cropRow.name, cropRow.seed, cropRow.days, cropRow.sell,
+        settings.water_cost, today, today, cropRow.seed);
+        this.credit(childId, -cropRow.seed, 'farm_seed', `Gieo ${cropRow.name}`);
+        return `Đã gieo ${cropRow.name}!`;
+      }
+      const plot = this.get('SELECT * FROM farm_plots WHERE child_id=? AND slot=?', childId, slot);
+      if (!plot) return 'Ô này trống mà!';
+      const view = plotView(plot, today);
+      if (action === 'clear') {
+        this.run('DELETE FROM farm_plots WHERE child_id=? AND slot=?', childId, slot);
+        return 'Đã dọn ô đất.';
+      }
+      if (view.state === 'dead') return 'Cây đã chết rồi, hãy dọn ô đất nhé!';
+      if (action === 'water') {
+        if (view.state === 'ripe') return 'Cây chín rồi, thu hoạch thôi!';
+        if (view.wateredToday) return 'Hôm nay cây đã được tưới rồi, mai tưới tiếp nhé!';
+        if (this.balance(childId) < plot.water_cost) return 'Cần thêm sao, làm việc nhà nhé!';
+        this.run(`UPDATE farm_plots SET watered=watered+1, last_watered_date=?, last_care=?,
+          cost_paid=cost_paid+? WHERE child_id=? AND slot=?`, today, today, plot.water_cost, childId, slot);
+        this.credit(childId, -plot.water_cost, 'farm_water', `Tưới ${plot.crop_name}`);
+        return 'Tưới xong! 💧';
+      }
+      if (view.state !== 'ripe') return 'Cây chưa chín đâu!';
+      const week = weekStart(today);
+      const { payout, profit } = sellPayout(plot.cost_paid, plot.sell,
+        this.farmWeekProfit(childId, today), settings.weekly_cap);
+      this.run(`INSERT INTO farm_sales(child_id,crop,sell,cost,profit,payout,week_start,created_at)
+        VALUES(?,?,?,?,?,?,?,?)`, childId, plot.crop, plot.sell, plot.cost_paid, profit, payout, week, this.timestamp());
+      this.run('DELETE FROM farm_plots WHERE child_id=? AND slot=?', childId, slot);
+      this.credit(childId, payout, 'farm_sell', `Bán ${plot.crop_name}`);
+      if (profit === 0 && plot.sell > plot.cost_paid) return `Tuần này vườn đã lời đủ ${settings.weekly_cap}⭐ rồi!`;
+      return `Bán ${plot.crop_name} được ${payout}⭐!`;
+    });
+    return { notice, farm: this.farm(childId) };
+  }
 
   transaction(fn) {
     this.db.exec('BEGIN IMMEDIATE');
