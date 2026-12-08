@@ -35,7 +35,7 @@ function schedule() {
     try {
       store.maintain();
     } catch (error) {
-      console.error('Daily generation / weekly settlement failed; retrying next tick:', error);
+      console.error('Daily generation failed; retrying next tick:', error);
     }
     schedule();
   }, delay);

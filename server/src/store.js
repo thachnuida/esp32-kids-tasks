@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import { randomInt } from 'node:crypto';
-import { localDate, weekStart, weekday } from './time.js';
+import { addDays, localDate, weekStart, weekday } from './time.js';
 import { animalForm, levelForExp, petStage, taskExp } from './progression.js';
 
 const vietnamClockFormatter = new Intl.DateTimeFormat('en-GB', {
@@ -43,13 +43,9 @@ export class Store {
         title TEXT NOT NULL, stars INTEGER NOT NULL CHECK(stars BETWEEN 0 AND 1000),
         time TEXT NOT NULL DEFAULT '', completed INTEGER NOT NULL DEFAULT 0 CHECK(completed IN (0,1)),
         deleted INTEGER NOT NULL DEFAULT 0 CHECK(deleted IN (0,1)),
-        completed_at TEXT, updated_at TEXT NOT NULL
+        completed_at TEXT, updated_at TEXT NOT NULL, approved_at TEXT
       );
       CREATE INDEX IF NOT EXISTS tasks_child_date ON tasks(child_id,date);
-      CREATE TABLE IF NOT EXISTS settlements (
-        child_id INTEGER NOT NULL REFERENCES children(id), week_start TEXT NOT NULL,
-        created_at TEXT NOT NULL, PRIMARY KEY(child_id,week_start)
-      );
       CREATE TABLE IF NOT EXISTS rewards (
         id INTEGER PRIMARY KEY, title TEXT NOT NULL,
         cost INTEGER NOT NULL CHECK(cost BETWEEN 1 AND 1000000),
@@ -95,6 +91,7 @@ export class Store {
         active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0,1))
       );
     `);
+    this.migrateSettlements();
     this.transaction(() => {
       const schema = this.get("SELECT sql FROM sqlite_master WHERE name='game_profiles'").sql;
       if (/CHECK\s*\(\s*gold\s*>=\s*0\s*\)/i.test(schema)) {
@@ -135,6 +132,28 @@ export class Store {
       if (!this.all('PRAGMA table_info(game_task_rewards)').some(column => column.name === 'active')) {
         this.db.exec('ALTER TABLE game_task_rewards ADD COLUMN active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0,1))');
       }
+    });
+  }
+
+  // One-time move from weekly settlement to immediate parent approval.
+  migrateSettlements() {
+    this.transaction(() => {
+      if (!this.all('PRAGMA table_info(tasks)').some(column => column.name === 'approved_at')) {
+        this.db.exec('ALTER TABLE tasks ADD COLUMN approved_at TEXT');
+      }
+      if (!this.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='settlements'")) return;
+      const now = this.timestamp();
+      // Settled weeks were already credited by the old weekly ledger rows.
+      this.run(`UPDATE tasks SET approved_at=? WHERE completed=1 AND deleted=0 AND approved_at IS NULL
+        AND EXISTS (SELECT 1 FROM settlements s WHERE s.child_id=tasks.child_id
+          AND tasks.date>=s.week_start AND tasks.date<date(s.week_start,'+7 days'))`, now);
+      const unsettled = this.all(`SELECT child_id,SUM(stars) AS total FROM tasks
+        WHERE completed=1 AND deleted=0 AND approved_at IS NULL GROUP BY child_id`);
+      for (const { child_id: childId, total } of unsettled) {
+        this.credit(childId, total, 'migration', 'Chuyển sang duyệt ngay');
+      }
+      this.run('UPDATE tasks SET approved_at=? WHERE completed=1 AND deleted=0 AND approved_at IS NULL', now);
+      this.db.exec('DROP TABLE settlements');
     });
   }
 
@@ -223,26 +242,8 @@ export class Store {
     });
   }
 
-  settleWeeks() {
-    const cutoff = weekStart(this.today());
-    const periods = this.all(`SELECT g.child_id,g.date FROM generated_days g WHERE g.date < ?
-      AND NOT EXISTS (SELECT 1 FROM settlements s WHERE s.child_id=g.child_id
-        AND g.date>=s.week_start AND g.date<date(s.week_start, '+7 days'))`, cutoff);
-    for (const { child_id: childId, date } of periods) {
-      const start = weekStart(date);
-      const result = this.run('INSERT OR IGNORE INTO settlements(child_id,week_start,created_at) VALUES(?,?,?)',
-        childId, start, this.timestamp());
-      if (!result.changes) continue;
-      const total = this.get(`SELECT COALESCE(SUM(stars),0) AS total FROM tasks
-        WHERE child_id=? AND date>=? AND date<date(?, '+7 days') AND completed=1 AND deleted=0`,
-      childId, start, start).total;
-      this.credit(childId, total, 'weekly', `Chốt sao tuần ${start}`);
-    }
-  }
-
   maintain() {
     this.transaction(() => {
-      this.settleWeeks();
       for (const child of this.all('SELECT id FROM children WHERE active=1')) {
         this.ensureDay(child.id, this.today());
       }
@@ -265,28 +266,83 @@ export class Store {
     });
   }
 
+  approveTaskRow(task) {
+    if (!task.completed) throw new HttpError(409, 'Việc chưa được đánh dấu xong.');
+    if (task.approved_at) return false;
+    this.run('UPDATE tasks SET approved_at=?,updated_at=? WHERE id=?', this.timestamp(), this.timestamp(), task.id);
+    this.credit(task.child_id, task.stars, 'task', `Duyệt: ${task.title} (${task.date})`);
+    return true;
+  }
+
+  liveTask(id) {
+    const task = this.get('SELECT * FROM tasks WHERE id=? AND deleted=0', id);
+    if (!task) throw new HttpError(404, 'Không tìm thấy công việc.');
+    return task;
+  }
+
+  approveTask(id) {
+    return this.transaction(() => {
+      this.approveTaskRow(this.liveTask(id));
+      return this.get('SELECT * FROM tasks WHERE id=?', id);
+    });
+  }
+
+  unapproveTask(id) {
+    return this.transaction(() => {
+      const task = this.liveTask(id);
+      if (task.approved_at) {
+        this.run('UPDATE tasks SET approved_at=NULL,updated_at=? WHERE id=?', this.timestamp(), id);
+        this.credit(task.child_id, -task.stars, 'task_reversal', `Hủy duyệt: ${task.title} (${task.date})`);
+      }
+      return this.get('SELECT * FROM tasks WHERE id=?', id);
+    });
+  }
+
+  approveAll(childId) {
+    return this.transaction(() => {
+      this.child(childId);
+      let approved = 0;
+      for (const task of this.all(`SELECT * FROM tasks WHERE child_id=? AND completed=1 AND deleted=0
+        AND approved_at IS NULL ORDER BY date,time,id`, childId)) {
+        if (this.approveTaskRow(task)) approved++;
+      }
+      return approved;
+    });
+  }
+
+  pendingTasks() {
+    return this.all(`SELECT t.*,c.name AS child_name FROM tasks t JOIN children c ON c.id=t.child_id
+      WHERE t.completed=1 AND t.deleted=0 AND t.approved_at IS NULL ORDER BY t.date,t.time,t.id`);
+  }
+
   editTask(id, data, device = false) {
     return this.transaction(() => {
-      const task = this.get('SELECT * FROM tasks WHERE id=? AND deleted=0', id);
-      if (!task) throw new HttpError(404, 'Không tìm thấy công việc.');
+      const task = this.liveTask(id);
       const today = this.today();
-      if (device && (task.date < weekStart(today) || task.date > today
+      if (device && (task.date < addDays(today, -6) || task.date > today
         || !this.child(task.child_id).active)) {
-        throw new HttpError(409, 'Thiết bị chỉ được sửa công việc trong tuần hiện tại đến hôm nay của trẻ đang hoạt động.');
+        throw new HttpError(409, 'Thiết bị chỉ được sửa công việc trong 7 ngày gần nhất của trẻ đang hoạt động.');
       }
-      const next = { ...task, ...data };
-      const settled = this.get('SELECT 1 FROM settlements WHERE child_id=? AND week_start=?',
-        task.child_id, weekStart(task.date));
-      if (settled) {
-        const before = task.completed && !task.deleted ? task.stars : 0;
+      const { approve, ...fields } = data;
+      if (device && task.approved_at && fields.completed !== undefined
+        && Number(fields.completed) !== task.completed) {
+        throw new HttpError(409, 'Ba mẹ đã duyệt việc này rồi.');
+      }
+      const next = { ...task, ...fields };
+      if (task.approved_at) {
         const after = next.completed && !next.deleted ? next.stars : 0;
-        this.credit(task.child_id, after - before, 'correction', `Điều chỉnh việc #${id} ngày ${task.date}`);
+        this.credit(task.child_id, after - task.stars, 'correction', `Điều chỉnh việc #${id} ngày ${task.date}`);
       }
+      const reversed = Boolean(task.approved_at) && !(next.completed && !next.deleted);
       const completedAt = next.completed ? (task.completed_at || this.timestamp()) : null;
-      this.run(`UPDATE tasks SET title=?,stars=?,time=?,completed=?,deleted=?,completed_at=?,updated_at=? WHERE id=?`,
-        next.title, next.stars, next.time, Number(next.completed), Number(next.deleted),
-        completedAt, this.timestamp(), id);
+      this.run(`UPDATE tasks SET title=?,stars=?,time=?,completed=?,deleted=?,completed_at=?,updated_at=?,
+        approved_at=? WHERE id=?`,
+      next.title, next.stars, next.time, Number(next.completed), Number(next.deleted),
+      completedAt, this.timestamp(), reversed ? null : task.approved_at, id);
       this.rewardGameTask({ ...task, ...next });
+      if (approve && !next.deleted) {
+        this.approveTaskRow(this.get('SELECT * FROM tasks WHERE id=?', id));
+      }
       return this.get('SELECT * FROM tasks WHERE id=?', id);
     });
   }
@@ -445,7 +501,7 @@ export class Store {
       }
       const reward = this.get('SELECT * FROM rewards WHERE id=? AND active=1', rewardId);
       if (!reward) throw new HttpError(404, 'Quà không tồn tại hoặc đã ngừng đổi.');
-      if (this.balance(childId) < reward.cost) throw new HttpError(409, 'Chưa đủ sao đã chốt để đổi quà.');
+      if (this.balance(childId) < reward.cost) throw new HttpError(409, 'Chưa đủ sao để đổi quà.');
       const id = Number(this.run(`INSERT INTO redemptions(child_id,reward_id,title,cost,request_id,created_at)
         VALUES(?,?,?,?,?,?)`, childId, rewardId, reward.title, reward.cost, requestId, this.timestamp()).lastInsertRowid);
       this.credit(childId, -reward.cost, 'redemption', `Đổi quà: ${reward.title}`);
@@ -454,16 +510,14 @@ export class Store {
   }
 
   snapshot(includeInactive = false, selectedDate = this.today()) {
-    const today = this.today();
     const start = weekStart(selectedDate);
     return {
       date: selectedDate, timezone: 'Asia/Ho_Chi_Minh', week_start: start,
-      next_settlement_at: new Date(new Date(`${start}T00:00:00+07:00`).getTime() + 7 * 86400000).toISOString(),
       children: this.all(`SELECT * FROM children ${includeInactive ? '' : 'WHERE active=1'} ORDER BY id`).map(child => ({
         ...child, balance: this.balance(child.id),
         pet: this.pet(child.id),
-        pending_stars: this.get(`SELECT COALESCE(SUM(stars),0) AS total FROM tasks
-          WHERE child_id=? AND date>=? AND date<=? AND completed=1 AND deleted=0`, child.id, start, selectedDate).total,
+        awaiting_approval: this.get(`SELECT COALESCE(SUM(stars),0) AS total FROM tasks
+          WHERE child_id=? AND completed=1 AND deleted=0 AND approved_at IS NULL`, child.id).total,
         tasks: this.day(child.id, selectedDate),
       })),
       rewards: this.all('SELECT * FROM rewards WHERE active=1 ORDER BY cost,id'),

@@ -91,7 +91,7 @@ function render() {
   $('#bonus-child-name').textContent = child?.name ?? 'trẻ đang chọn';
   $('#bonus-form').querySelectorAll('input,button').forEach(el => { el.disabled = !selectedChild; });
   const done = tasks.filter(task => task.completed).length;
-  $('#stats').innerHTML = `<div class="stat gold"><strong>${child?.balance ?? '—'}</strong><span>Sao đã chốt / có thể đổi</span></div><div class="stat"><strong>${child?.pending_stars ?? '—'}</strong><span>Sao chờ trong tuần</span></div><div class="stat"><strong>${done}/${tasks.length}</strong><span>Việc xong ngày đang xem</span></div>`;
+  $('#stats').innerHTML = `<div class="stat gold"><strong>${child?.balance ?? '—'}</strong><span>Sao có thể đổi</span></div><div class="stat"><strong>${child?.awaiting_approval ?? '—'}</strong><span>Sao chờ ba mẹ duyệt</span></div><div class="stat"><strong>${done}/${tasks.length}</strong><span>Việc xong ngày đang xem</span></div>`;
   $('#daily-date').textContent = $('#day-select').value;
   $('#apply-templates').hidden = !selectedChild || tasks.length !== 0;
   $('#task-list').innerHTML = tasks.map(task => row(task.title, `${task.time || 'Bất kỳ giờ nào'} · ${task.completed ? 'Đã hoàn thành' : 'Chưa hoàn thành'}`,
@@ -239,7 +239,7 @@ $('#bonus-form').addEventListener('submit', event => {
     await api(`/children/${childId}/bonuses`, 'POST', { amount, reason, request_id: bonusKeys.get(key) });
     bonusKeys.delete(key);
     form.reset();
-  }, `Đã cộng ${amount} sao vào sao đã chốt.`);
+  }, `Đã cộng ${amount} sao vào số sao hiện có.`);
 });
 $('#pet-form').addEventListener('input', event => { event.currentTarget.dataset.dirty = '1'; });
 $('#pet-reset').addEventListener('click', () => {
@@ -324,7 +324,7 @@ $('#workspace').addEventListener('click', event => {
     const task = tasks.find(item => item.id === itemId);
     perform(() => api(`/tasks/${itemId}`, 'PATCH', { completed: !task.completed }), 'Đã cập nhật trạng thái.');
   } else if (actionName.startsWith('delete-')) {
-    if (!confirm('Xóa công việc này? Việc của tuần đã chốt sẽ được điều chỉnh sao ngay.')) return;
+    if (!confirm('Xóa công việc này? Nếu việc đã duyệt, số sao sẽ được điều chỉnh ngay.')) return;
     const type = actionName.slice(7);
     perform(async () => {
       await api(`/${type === 'task' ? 'tasks' : 'templates'}/${itemId}`, 'DELETE', {});

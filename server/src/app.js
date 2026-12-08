@@ -2,7 +2,7 @@ import express from 'express';
 import { createHash, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { HttpError } from './store.js';
-import { validDate, weekStart } from './time.js';
+import { addDays, validDate } from './time.js';
 import { animalSpriteUrl, petState, renderActivityScreen, renderMainScreen, renderTaskScreen } from './render.js';
 
 const hash = value => createHash('sha256').update(value).digest('hex');
@@ -51,6 +51,10 @@ function taskFields(body, partial = false) {
     data.time = time;
   }
   if (body.completed !== undefined) data.completed = flag(body.completed);
+  if (partial && body.approve !== undefined) {
+    if (typeof body.approve !== 'boolean') throw new HttpError(400, 'Trạng thái phải là boolean.');
+    data.approve = body.approve;
+  }
   return data;
 }
 
@@ -131,8 +135,8 @@ export function createApp({ store, parentPassword, deviceApiKey, cookieSecure = 
   app.get('/api/device/dashboard', (req, res) => {
     const today = store.today();
     const selectedDate = req.query.date === undefined ? today : date(req.query.date);
-    if (selectedDate < weekStart(today) || selectedDate > today) {
-      throw new HttpError(400, 'Thiết bị chỉ xem được ngày trong tuần hiện tại đến hôm nay.');
+    if (selectedDate < addDays(today, -6) || selectedDate > today) {
+      throw new HttpError(400, 'Thiết bị chỉ xem được 7 ngày gần nhất, đến hôm nay.');
     }
     res.json(store.snapshot(false, selectedDate));
   });
@@ -386,6 +390,12 @@ export function createApp({ store, parentPassword, deviceApiKey, cookieSecure = 
     const data = taskFields(req.body, true);
     if (!Object.keys(data).length) throw new HttpError(400, 'Không có trường cập nhật hợp lệ.');
     res.json(store.editTask(id(req.params.id), data));
+  });
+  app.get('/api/approvals', (req, res) => res.json({ tasks: store.pendingTasks() }));
+  app.post('/api/tasks/:id/approve', (req, res) => res.json(store.approveTask(id(req.params.id))));
+  app.post('/api/tasks/:id/unapprove', (req, res) => res.json(store.unapproveTask(id(req.params.id))));
+  app.post('/api/children/:id/approve-all', (req, res) => {
+    res.json({ approved: store.approveAll(id(req.params.id)) });
   });
   app.delete('/api/tasks/:id', (req, res) => res.json(store.editTask(id(req.params.id), { deleted: 1 })));
   app.post('/api/rewards', (req, res) => {

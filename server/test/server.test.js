@@ -4,6 +4,7 @@ import { once } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { Store } from '../src/store.js';
 import { createApp } from '../src/app.js';
 import { localDate, nextMidnight, validDate, weekStart } from '../src/time.js';
@@ -66,7 +67,7 @@ test('Vietnam date, Monday boundary and midnight calculation', () => {
   assert.equal(validDate('2028-02-29'), true);
 });
 
-test('bonus stars are immediately spendable, logged, and not re-awarded during weekly settlement', async t => {
+test('bonus stars are immediately spendable, logged, and unaffected by task approval', async t => {
   const f = await fixture(t);
   const childId = await f.child();
   const task = await f.task(childId, 3);
@@ -79,7 +80,7 @@ test('bonus stars are immediately spendable, logged, and not re-awarded during w
   assert.equal(result.body.bonus.amount, 10);
   const snapshot = (await f.request('/device/dashboard', { device: true })).body;
   assert.equal(snapshot.children[0].balance, 10);
-  assert.equal(snapshot.children[0].pending_stars, 3);
+  assert.equal(snapshot.children[0].awaiting_approval, 3);
   const history = (await f.request(`/children/${childId}/history`)).body;
   assert.equal(history.ledger[0].kind, 'bonus');
   assert.equal(history.ledger[0].description, 'Thưởng đặc biệt: Giúp đỡ em');
@@ -89,10 +90,8 @@ test('bonus stars are immediately spendable, logged, and not re-awarded during w
     method: 'POST', body: { reward_id: rewardId, request_id: 'redeem-bonus' },
   })).status, 201);
   assert.equal(f.store.balance(childId), 2);
-  f.setNow('2026-10-25T17:00:00Z');
   f.store.maintain();
-  f.store.maintain();
-  assert.equal(f.store.balance(childId), 5);
+  assert.equal(f.store.balance(childId), 2);
 });
 
 test('bonus retries credit once and request IDs cannot be reused for different data', async t => {
@@ -182,7 +181,7 @@ test('applying templates reports missing matches and validates date, child and p
   assert.equal((await f.request(path, { method: 'POST', body: { date: '2026-10-25' } })).status, 409);
 });
 
-test('applying templates to a past settled empty day starts incomplete and corrections still credit once', async t => {
+test('applying templates to a past empty day starts incomplete and credits only after approval', async t => {
   const f = await fixture(t, '2026-11-02T01:00:00Z');
   const childId = await f.child();
   await f.request(`/children/${childId}/tasks?date=2026-10-26`);
@@ -195,13 +194,15 @@ test('applying templates to a past settled empty day starts incomplete and corre
   assert.equal(applied.status, 201);
   assert.equal(f.store.balance(childId), 0);
   const taskId = applied.body[0].id;
+  assert.equal(applied.body[0].completed, 0);
   await f.request(`/tasks/${taskId}`, { method: 'PATCH', body: { completed: true } });
-  assert.equal(f.store.balance(childId), 6);
+  assert.equal(f.store.balance(childId), 0);
+  await f.request(`/tasks/${taskId}/approve`, { method: 'POST', body: {} });
   f.store.maintain();
   assert.equal(f.store.balance(childId), 6);
 });
 
-test('aggregate device API includes all active children, tasks, rewards and weekly totals', async t => {
+test('aggregate device API includes all active children, tasks, rewards and awaiting approval', async t => {
   const f = await fixture(t);
   const a = await f.child();
   const b = await f.child('Bé Bình');
@@ -216,10 +217,11 @@ test('aggregate device API includes all active children, tasks, rewards and week
   assert.equal(result.body.children.length, 2);
   assert.equal(result.body.children[0].tasks.length, 1);
   assert.equal(result.body.children[1].tasks.length, 1);
-  assert.equal(result.body.children[0].pending_stars, 7);
+  assert.equal(result.body.children[0].awaiting_approval, 7);
   assert.equal(result.body.children[0].balance, 0);
   assert.equal(result.body.rewards[0].cost, 10);
-  assert.equal(result.body.next_settlement_at, '2026-10-25T17:00:00.000Z');
+  assert.equal(result.body.next_settlement_at, undefined);
+  assert.equal(result.body.children[0].pending_stars, undefined);
 });
 
 test('device can update tasks in the current week through today, but not previous weeks or future days', async t => {
@@ -268,38 +270,6 @@ test('device can update tasks in the current week through today, but not previou
   assert.equal(invalidDate.status, 400);
 });
 
-test('Monday 00:00 settles once, and corrected past tasks allow negative balance', async t => {
-  const f = await fixture(t);
-  const childId = await f.child();
-  const task = await f.task(childId, 10);
-  await f.request(`/tasks/${task.id}`, { method: 'PATCH', body: { completed: true } });
-  await f.request(`/tasks/${task.id}`, { method: 'PATCH', body: { completed: true } });
-  assert.equal(f.store.balance(childId), 0);
-  f.setNow('2026-10-25T17:00:00Z');
-  await f.request('/device/dashboard', { device: true });
-  assert.equal(f.store.balance(childId), 10);
-  await f.request('/device/dashboard', { device: true });
-  assert.equal(f.store.balance(childId), 10);
-  const reward = await f.request('/rewards', { method: 'POST', body: { title: 'Quà', cost: 8 } });
-  const redeem = await f.request(`/children/${childId}/redemptions`, {
-    method: 'POST', body: { reward_id: reward.body.id, request_id: 'unique-redemption-1' },
-  });
-  assert.equal(redeem.status, 201);
-  assert.equal(f.store.balance(childId), 2);
-  const retry = await f.request(`/children/${childId}/redemptions`, {
-    method: 'POST', body: { reward_id: reward.body.id, request_id: 'unique-redemption-1' },
-  });
-  assert.equal(retry.body.id, redeem.body.id);
-  assert.equal(f.store.balance(childId), 2);
-  await f.request(`/tasks/${task.id}`, { method: 'PATCH', body: { completed: false } });
-  assert.equal(f.store.balance(childId), -8);
-  await f.request(`/tasks/${task.id}`, { method: 'PATCH', body: { completed: true, stars: 12 } });
-  assert.equal(f.store.balance(childId), 4);
-  await f.request(`/tasks/${task.id}`, { method: 'DELETE', body: {} });
-  assert.equal(f.store.balance(childId), -8);
-  assert.equal(f.store.get('SELECT COUNT(*) AS n FROM ledger WHERE kind=?', 'weekly').n, 1);
-});
-
 test('recurring tasks are generated once, use weekdays, preserve daily overrides and do not resurrect deleted tasks', async t => {
   const f = await fixture(t, '2026-10-25T10:00:00Z');
   const childId = await f.child();
@@ -327,30 +297,6 @@ test('recurring tasks are generated once, use weekdays, preserve daily overrides
   const wednesday = await f.request('/device/dashboard', { device: true });
   assert.equal(wednesday.body.children[0].tasks[0].title, 'Mẫu mới');
   assert.equal(wednesday.body.children[0].tasks[0].stars, 5);
-});
-
-test('offline catch-up settles all existing past weeks without fabricating missed days', async t => {
-  const f = await fixture(t, '2026-10-12T01:00:00Z');
-  const childId = await f.child();
-  const first = await f.task(childId, 4);
-  await f.request(`/tasks/${first.id}`, { method: 'PATCH', body: { completed: true } });
-  const second = await f.task(childId, 6, '2026-10-20');
-  await f.request(`/tasks/${second.id}`, { method: 'PATCH', body: { completed: true } });
-  f.setNow('2026-11-04T01:00:00Z');
-  const result = await f.request('/device/dashboard', { device: true });
-  assert.equal(result.body.children[0].balance, 10);
-  assert.equal(result.body.children[0].pending_stars, 0);
-  assert.equal(f.store.get('SELECT COUNT(*) AS n FROM generated_days').n, 3);
-});
-
-test('past day created after settlement is correctly credited when completed', async t => {
-  const f = await fixture(t, '2026-11-02T01:00:00Z');
-  const childId = await f.child();
-  const task = await f.task(childId, 3, '2026-10-20');
-  await f.request(`/tasks/${task.id}`, { method: 'PATCH', body: { completed: true } });
-  assert.equal(f.store.balance(childId), 3);
-  await f.request(`/tasks/${task.id}`, { method: 'PATCH', body: { stars: 8 } });
-  assert.equal(f.store.balance(childId), 8);
 });
 
 test('credentials, CSRF, logout and device write scope are enforced', async t => {
@@ -393,7 +339,7 @@ test('invalid input is rejected, SQL values are bound, and archived children rem
   assert.equal((await f.request(`/device/tasks/${task.id}`, { method: 'PATCH', device: true, body: { completed: true } })).status, 409);
 });
 
-test('redemptions reject pending stars, insufficient funds and conflicting request IDs', async t => {
+test('redemptions reject insufficient funds and conflicting request IDs', async t => {
   const f = await fixture(t);
   const childId = await f.child();
   const task = await f.task(childId, 10);
@@ -402,8 +348,10 @@ test('redemptions reject pending stars, insufficient funds and conflicting reque
   const redeem = requestId => f.request(`/children/${childId}/redemptions`, {
     method: 'POST', body: { reward_id: reward, request_id: requestId },
   });
-  assert.equal((await redeem('one')).status, 409);
-  f.setNow('2026-10-25T17:00:00Z');
+  const rejected = await redeem('one');
+  assert.equal(rejected.status, 409);
+  assert.equal(rejected.body.error, 'Chưa đủ sao để đổi quà.');
+  await f.request(`/tasks/${task.id}/approve`, { method: 'POST', body: {} });
   const concurrent = await Promise.all([redeem('one'), redeem('two')]);
   assert.deepEqual(concurrent.map(item => item.status).sort(), [201, 409]);
   assert.equal(f.store.balance(childId), 3);
@@ -414,7 +362,7 @@ test('redemptions reject pending stars, insufficient funds and conflicting reque
   assert.equal(conflict.status, 409);
 });
 
-test('database, sessions and settled balances survive reopening', () => {
+test('database, sessions and approved balances survive reopening', () => {
   const folder = mkdtempSync(join(tmpdir(), 'bonba-test-'));
   const filename = join(folder, 'state.sqlite');
   let store;
@@ -423,6 +371,7 @@ test('database, sessions and settled balances survive reopening', () => {
     store.run('INSERT INTO children(name) VALUES(?)', 'An');
     const task = store.addTask(1, '2026-10-25', { title: 'Đọc sách', stars: 9, time: '' });
     store.editTask(task.id, { completed: 1 });
+    store.approveTask(task.id);
     store.run('INSERT INTO sessions(token_hash,expires_at) VALUES(?,?)', 'test-hash', Date.now() + 10000);
     store.close();
     store = new Store(filename, () => new Date('2026-10-26T01:00:00Z'));
@@ -433,6 +382,139 @@ test('database, sessions and settled balances survive reopening', () => {
     store = new Store(filename, () => new Date('2026-10-27T01:00:00Z'));
     store.maintain();
     assert.equal(store.balance(1), 9);
+  } finally {
+    store?.close();
+    rmSync(folder, { recursive: true });
+  }
+});
+
+const approve = (f, id) => f.request(`/tasks/${id}/approve`, { method: 'POST', body: {} });
+
+test('approval credits once, unapproval reverses, device cannot uncheck approved', async t => {
+  const f = await fixture(t);
+  const childId = await f.child();
+  const task = await f.task(childId, 5);
+  const done = await f.request(`/device/tasks/${task.id}`, { method: 'PATCH', device: true, body: { completed: true } });
+  assert.equal(done.status, 200);
+  assert.equal(f.store.balance(childId), 0);
+  assert.equal(done.body.dashboard.children[0].awaiting_approval, 5);
+  assert.equal((await f.request('/approvals')).body.tasks[0].child_name, 'Bé An');
+  assert.equal((await approve(f, task.id)).status, 200);
+  assert.equal((await approve(f, task.id)).status, 200);
+  assert.equal(f.store.balance(childId), 5);
+  const ledger = f.store.get('SELECT * FROM ledger WHERE kind=?', 'task');
+  assert.equal(ledger.description, `Duyệt: Đọc sách (${store_today(f)})`);
+  const undo = await f.request(`/device/tasks/${task.id}`, { method: 'PATCH', device: true, body: { completed: false } });
+  assert.equal(undo.status, 409);
+  assert.equal(undo.body.error, 'Ba mẹ đã duyệt việc này rồi.');
+  const unapproved = await f.request(`/tasks/${task.id}/unapprove`, { method: 'POST', body: {} });
+  assert.equal(unapproved.body.approved_at, null);
+  await f.request(`/tasks/${task.id}/unapprove`, { method: 'POST', body: {} });
+  assert.equal(f.store.balance(childId), 0);
+  assert.equal(f.store.get('SELECT COUNT(*) AS n FROM ledger WHERE kind=?', 'task_reversal').n, 1);
+  assert.equal((await f.request('/approvals')).body.tasks.length, 1);
+  const notDone = await f.task(childId, 2);
+  const refused = await approve(f, notDone.id);
+  assert.equal(refused.status, 409);
+  assert.equal(refused.body.error, 'Việc chưa được đánh dấu xong.');
+  const combined = await f.request(`/tasks/${notDone.id}`, { method: 'PATCH', body: { completed: true, approve: true } });
+  assert.equal(combined.status, 200);
+  assert.equal(f.store.balance(childId), 2);
+});
+
+function store_today(f) { return f.store.today(); }
+
+test('parent edits on approved task write corrections and delete reverses', async t => {
+  const f = await fixture(t);
+  const childId = await f.child();
+  const task = await f.task(childId, 5);
+  await f.request(`/tasks/${task.id}`, { method: 'PATCH', body: { completed: true, approve: true } });
+  assert.equal(f.store.balance(childId), 5);
+  await f.request(`/tasks/${task.id}`, { method: 'PATCH', body: { stars: 8 } });
+  assert.equal(f.store.balance(childId), 8);
+  const correction = f.store.get('SELECT * FROM ledger WHERE kind=?', 'correction');
+  assert.equal(correction.amount, 3);
+  await f.request(`/tasks/${task.id}`, { method: 'DELETE', body: {} });
+  assert.equal(f.store.balance(childId), 0);
+  assert.equal((await f.request('/approvals')).body.tasks.length, 0);
+  const second = await f.task(childId, 4);
+  await f.request(`/tasks/${second.id}`, { method: 'PATCH', body: { completed: true, approve: true } });
+  await f.request(`/tasks/${second.id}`, { method: 'PATCH', body: { completed: false } });
+  assert.equal(f.store.balance(childId), 0);
+  assert.equal(f.store.get('SELECT approved_at FROM tasks WHERE id=?', second.id).approved_at, null);
+});
+
+test('approve-all approves only that child\'s pending tasks', async t => {
+  const f = await fixture(t);
+  const a = await f.child();
+  const b = await f.child('Bé Bình');
+  for (const stars of [1, 2]) {
+    const item = await f.task(a, stars);
+    await f.request(`/tasks/${item.id}`, { method: 'PATCH', body: { completed: true } });
+  }
+  await f.task(a, 9);
+  const other = await f.task(b, 4);
+  await f.request(`/tasks/${other.id}`, { method: 'PATCH', body: { completed: true } });
+  const result = await f.request(`/children/${a}/approve-all`, { method: 'POST', body: {} });
+  assert.deepEqual(result.body, { approved: 2 });
+  assert.equal(f.store.balance(a), 3);
+  assert.equal(f.store.balance(b), 0);
+  assert.equal((await f.request(`/children/${a}/approve-all`, { method: 'POST', body: {} })).body.approved, 0);
+  assert.equal((await f.request('/approvals')).body.tasks.length, 1);
+});
+
+test('device may edit the last 7 days only', async t => {
+  const f = await fixture(t);
+  const childId = await f.child();
+  const patch = id => f.request(`/device/tasks/${id}`, { method: 'PATCH', device: true, body: { completed: true } });
+  const ok = await f.task(childId, 1, '2026-10-19');
+  const tooOld = await f.task(childId, 1, '2026-10-18');
+  const future = await f.task(childId, 1, '2026-10-26');
+  assert.equal((await patch(ok.id)).status, 200);
+  assert.equal((await patch(tooOld.id)).status, 409);
+  assert.equal((await patch(future.id)).status, 409);
+});
+
+test('negative balance allowed after unapprove when stars were spent', async t => {
+  const f = await fixture(t);
+  const childId = await f.child();
+  const task = await f.task(childId, 10);
+  await f.request(`/tasks/${task.id}`, { method: 'PATCH', body: { completed: true, approve: true } });
+  const reward = (await f.request('/rewards', { method: 'POST', body: { title: 'Quà', cost: 8 } })).body.id;
+  assert.equal((await f.request(`/children/${childId}/redemptions`, {
+    method: 'POST', body: { reward_id: reward, request_id: 'neg-1' },
+  })).status, 201);
+  assert.equal(f.store.balance(childId), 2);
+  await f.request(`/tasks/${task.id}/unapprove`, { method: 'POST', body: {} });
+  assert.equal(f.store.balance(childId), -8);
+});
+
+test('legacy settlement data migrates once', () => {
+  const folder = mkdtempSync(join(tmpdir(), 'bonba-test-'));
+  const filename = join(folder, 'state.sqlite');
+  const clock = () => new Date('2026-10-22T01:00:00Z');
+  let store;
+  try {
+    store = new Store(filename, clock);
+    store.run('INSERT INTO children(name) VALUES(?)', 'An');
+    const settled = store.addTask(1, '2026-10-14', { title: 'Cũ', stars: 6, time: '' });
+    const current = store.addTask(1, '2026-10-21', { title: 'Mới', stars: 4, time: '' });
+    store.run('UPDATE tasks SET completed=1 WHERE id IN (?,?)', settled.id, current.id);
+    store.credit(1, 6, 'weekly', 'Chốt sao tuần 2026-10-12');
+    store.close();
+    const raw = new DatabaseSync(filename);
+    raw.exec(`CREATE TABLE settlements (child_id INTEGER NOT NULL, week_start TEXT NOT NULL,
+      created_at TEXT NOT NULL, PRIMARY KEY(child_id,week_start));
+      INSERT INTO settlements VALUES (1,'2026-10-12','2026-10-19T00:00:00Z');`);
+    raw.close();
+    store = new Store(filename, clock);
+    assert.equal(store.balance(1), 10);
+    assert.equal(store.get('SELECT COUNT(*) AS n FROM tasks WHERE approved_at IS NULL').n, 0);
+    assert.equal(store.get("SELECT COUNT(*) AS n FROM sqlite_master WHERE name='settlements'").n, 0);
+    assert.equal(store.get('SELECT description FROM ledger WHERE kind=?', 'migration').description, 'Chuyển sang duyệt ngay');
+    store.close();
+    store = new Store(filename, clock);
+    assert.equal(store.balance(1), 10);
   } finally {
     store?.close();
     rmSync(folder, { recursive: true });

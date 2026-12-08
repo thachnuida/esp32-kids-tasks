@@ -27,3 +27,9 @@ export function nextMidnight(now = new Date()) {
   const midnight = new Date(`${localDate(now)}T00:00:00+07:00`);
   return new Date(midnight.getTime() + 86400000);
 }
+
+export function addDays(date, days) {
+  const day = new Date(`${date}T00:00:00Z`);
+  day.setUTCDate(day.getUTCDate() + days);
+  return day.toISOString().slice(0, 10);
+}
