@@ -1,33 +1,54 @@
-// Pixel font for every device screen: Tiny5 (SIL OFL 1.1, static/fonts/Tiny5-OFL.txt).
-// It covers all Vietnamese letters, including stacked marks (ầ ẫ ặ ữ ỹ).
+// Font for all game text on the device screens: Nunito ExtraBold (SIL OFL 1.1,
+// static/fonts/Nunito-OFL.txt). The parent chose it over pixel fonts for readability: it covers all
+// Vietnamese letters, stacked marks included, and its digits are very clear on the 3.5" screen.
+// Light text on dark wood gets a 3px dark outline (OUTLINE_WIDTH / OUTLINE_COLOR) so it sits well on
+// the pixel-art UI; dark text on cream boxes (pill, buttons, cards) has no outline.
 //
-// Tiny5 is drawn on a 128-unit grid (1024 units per em), so one font pixel is fontSize / 8 screen
-// pixels. Use FONT_SIZE (16 -> 2 px per font pixel) or 24, and whole-pixel baselines, so glyphs stay
-// crisp. Capitals are 5 font pixels tall; marks over a capital need 4 more rows above it, and a dot
-// below needs 2 rows under the baseline: allow FONT_SIZE * 1.4 per line.
-//
-// How the font reaches librsvg: SVG text in sharp goes through pango + fontconfig. The plan was to point
-// FONTCONFIG_FILE at a generated conf before sharp loads, but on Windows (where the server runs) the
-// native libraries read their own copy of the environment taken at process start, so a value set from
-// JavaScript is never seen. Instead loadFonts() renders one tiny text image with sharp's `fontfile`
-// option; libvips registers that file with the process-wide fontconfig (FcConfigAppFontAddFile), and
-// from then on every SVG can use font-family="Tiny5". This works on Windows and Linux alike, and also
-// when other SVGs were rendered before.
+// How the font reaches librsvg: SVG text in sharp goes through pango + fontconfig. Setting
+// FONTCONFIG_FILE from JavaScript does not work on Windows (where the server runs): the native
+// libraries read their own copy of the environment taken at process start. Instead loadFonts()
+// renders one tiny text image with sharp's `fontfile` option; libvips registers that file with the
+// process-wide fontconfig (FcConfigAppFontAddFile), and from then on every SVG can use
+// font-family="Nunito" font-weight="800". This works on Windows and Linux alike.
+// IMPORTANT: await loadFonts() before the FIRST SVG text render in the process (e.g. at the top of
+// render.js). Pango keeps one font map per libuv worker thread; a thread that rendered text before the
+// font was registered keeps a stale map and intermittently draws a fallback face.
 import sharp from 'sharp';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
 const serverDirectory = join(dirname(fileURLToPath(import.meta.url)), '..');
 
-export const FONT_FAMILY = 'Tiny5';
-export const FONT_SIZE = 16;
-export const FONT_FILE = join(serverDirectory, 'static', 'fonts', 'Tiny5-Regular.ttf');
+export const FONT_FAMILY = 'Nunito';
+export const FONT_WEIGHT = 800;
+export const FONT_FILE = join(serverDirectory, 'static', 'fonts', 'Nunito-ExtraBold.ttf');
+export const FONT_SIZE = 16;          // top bar, pill, buttons, panels
+export const FONT_SIZE_SMALL = 14;    // plot label plates (about 66px of text fits a plate)
+export const OUTLINE_WIDTH = 3;
+export const OUTLINE_COLOR = '#2a1a10';
 
 let loading;
 
-/** Registers the pixel font with fontconfig once per process. Await it before rendering SVG text. */
+/** Registers the font with fontconfig once per process. Await it before rendering SVG text. */
 export function loadFonts() {
   loading ??= sharp({ text: { text: '.', font: FONT_FAMILY, fontfile: FONT_FILE } }).png().toBuffer()
     .then(() => undefined);
   return loading;
+}
+
+const escapeXml = value => String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+  .replace(/"/g, '&quot;');
+
+/** Baseline that centres a line of `size` px text vertically in a box from `top` to `top + height`. */
+export const textBaseline = (top, height, size = FONT_SIZE) => Math.round(top + height / 2 + size * 0.36);
+
+/**
+ * One SVG <text> element in the game font. `outline: true` adds the dark outline used for light
+ * text on dark wood. `anchor` is the SVG text-anchor (start | middle | end).
+ */
+export function gameText(x, y, text, { size = FONT_SIZE, fill = '#fff8e6', anchor = 'middle', outline = false } = {}) {
+  const stroke = outline
+    ? ` stroke="${OUTLINE_COLOR}" stroke-width="${OUTLINE_WIDTH}" stroke-linejoin="round" paint-order="stroke"` : '';
+  return `<text x="${x}" y="${y}" text-anchor="${anchor}" font-family="${FONT_FAMILY}" font-weight="${FONT_WEIGHT}"`
+    + ` font-size="${size}" fill="${fill}"${stroke}>${escapeXml(text)}</text>`;
 }

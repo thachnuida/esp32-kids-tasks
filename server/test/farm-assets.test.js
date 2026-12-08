@@ -4,7 +4,7 @@ import { access } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import sharp from 'sharp';
-import { loadFonts, FONT_FAMILY, FONT_FILE } from '../src/fonts.js';
+import { loadFonts, FONT_FAMILY, FONT_FILE, FONT_WEIGHT } from '../src/fonts.js';
 
 const farm = join(dirname(fileURLToPath(import.meta.url)), '..', 'static', 'assets', 'farm');
 const CROPS = ['cai', 'carot', 'bi'];
@@ -45,14 +45,15 @@ test('farm assets: plot pieces fit a 70x180 plot', async () => {
   }
 });
 
-test('pixel font is registered and renders Vietnamese', async () => {
+test('game font is registered and renders Vietnamese', async () => {
   await access(FONT_FILE);
-  const render = family => sharp(Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="400" height="32">
-    <text x="4" y="24" font-family="${family}" font-size="16">Lời tuần Bí ngô Cà rốt Đọc sách Ữ ỹ ặ</text></svg>`)).raw().toBuffer();
-  const before = await render(FONT_FAMILY);   // fontconfig does not know Tiny5 yet: a fallback face
+  const render = family => sharp(Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="440" height="32" font-weight="${FONT_WEIGHT}">
+    <text x="4" y="24" font-family="${family}" font-size="16">Lời tuần +4/10 Bí ngô Cà rốt Đọc sách Ữ ỹ ặ 0123456789</text></svg>`)).raw().toBuffer();
+  // loadFonts() must come before the first SVG text render: pango keeps a font map per worker thread,
+  // and a map created before the font was registered never sees it.
   await loadFonts();
-  const after = await render(FONT_FAMILY);
-  assert.ok(after.some(value => value > 0), 'text is drawn');
-  assert.ok(!after.equals(before), 'loadFonts() makes Tiny5 available');
-  assert.ok(!after.equals(await render('Arial')), 'Tiny5 is not Arial');
+  const renders = await Promise.all(Array.from({ length: 8 }, () => render(FONT_FAMILY)));   // several worker threads
+  assert.ok(renders[0].some(value => value > 0), 'text is drawn');
+  assert.ok(renders.every(image => image.equals(renders[0])), 'every thread draws the same face');
+  assert.ok(!renders[0].equals(await render('Arial')), 'Nunito is not Arial');
 });

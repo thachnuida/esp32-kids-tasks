@@ -3,24 +3,24 @@
 // Every PNG is drawn small and enlarged x2 with nearest neighbour, so one art pixel is 2x2 screen
 // pixels everywhere. Sprites keep their alpha; the 480x320 backgrounds are opaque.
 // The script also writes preview.html (every PNG at 2x on a checkerboard) and preview_main.png
-// (a 480x320 mock of the main screen built only from these PNGs, the scene.js sky and pixel text).
+// (a 480x320 mock of the main screen built only from these PNGs, the scene.js sky and game text).
 //
-// FONT DECISION: Tiny5 (static/fonts/Tiny5-Regular.ttf, SIL OFL 1.1, licence in Tiny5-OFL.txt;
-// obtained from the npm package @expo-google-fonts/tiny5). It is a 5-pixel-cap pixel font that
-// covers every Vietnamese letter, stacked marks included. Checked candidates: Pixelify Sans,
-// Silkscreen, Jersey 10, Micro 5, Bytesized and Doto all miss ơ/ư and the precomposed ạ..ỹ range;
-// VT323 and Handjet cover Vietnamese too, but VT323 is a thin terminal face and Handjet is
-// condensed, both less readable for small children than Tiny5. The test string
-// 'Lời tuần Bí ngô Cà rốt Đọc sách Ữ ỹ ặ' was rendered through sharp/librsvg and every mark showed
-// with no fallback glyph. Use it at font-size 16 (one font pixel = 2 screen pixels, like the art)
-// via src/fonts.js, which explains how the font is registered with fontconfig.
+// FONT DECISION: Nunito ExtraBold (static/fonts/Nunito-ExtraBold.ttf, SIL OFL 1.1, licence in
+// Nunito-OFL.txt; from the npm package @expo-google-fonts/nunito), drawn through src/fonts.js
+// (gameText / textBaseline): 16px, 14px on plot label plates, light text gets a 3px dark outline.
+// The spec asked for a pixel font first. Of the openly licensed pixel fonts only Tiny5, VT323 and
+// Handjet cover Vietnamese (Pixelify Sans, Silkscreen, Jersey 10/15, Micro 5, Bytesized, Doto,
+// Press Start 2P, DotGothic16, Sixtyfour and Workbench miss ơ/ư and ạ..ỹ). The parent compared mocks
+// and chose Nunito for readability: Tiny5's small text and digits were hard to read, and VT323 and
+// Handjet were rejected because their 0 (slashed / 8-like) and Đ (reads as B) are not legible.
+// 'Lời tuần +4/10 Bí ngô Cà rốt Đọc sách Ữ ỹ ặ 0123456789' renders with every mark and no fallback.
 //
 // Sizes (screen pixels):
 //   crop_<key>_<stage>.png, seed.png, dead.png, crop_<key>_icon.png  64x64 sprites, plant base at y~58
 //   soil_dry.png, soil_wet.png, plot_frame.png   70x180 (plot_frame: transparent soil window,
 //                                                 dark label plates y 0-22 and 158-180, white text;
-//                                                 a plate holds ~66px of text: Tiny5 16px 'Cà rốt 2/3'
-//                                                 is 65px but 'Rau cải 1/2' is 73px, so the mock says 'Cải 1/2')
+//                                                 a plate holds ~66px of text: at 14px 'Cà rốt 2/3'
+//                                                 fits but 'Rau cải 1/2' does not, so the tag is 'Cải 1/2')
 //   garden_frame.png 234x294 (place at x 2 / 244, y 24). Sky window y 6-60 is transparent: draw the
 //                    scene.js sky under it. Plots go at x +8/+82/+156, y +68; button_bar at (+6, +250).
 //   button_bar.png   222x38, three buttons 70x34 at x 2 / 76 / 150
@@ -35,7 +35,7 @@ import sharp from 'sharp';
 import { writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { loadFonts, FONT_FAMILY } from '../../../src/fonts.js';
+import { loadFonts, gameText, textBaseline, FONT_FAMILY, FONT_WEIGHT, FONT_SIZE, FONT_SIZE_SMALL } from '../../../src/fonts.js';
 import { renderScene } from '../../../src/scene.js';
 
 const SCALE = 2;
@@ -726,9 +726,13 @@ console.log('wrote preview.html');
 // ---------- preview_main.png: the main screen built from these PNGs ----------
 await loadFonts();
 const png = name => join(out, `${name}.png`);
-const esc = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;');
-const text = (x, y, s, fill, anchor = 'middle') =>
-  `<text x="${x}" y="${y}" text-anchor="${anchor}" fill="${fill}">${esc(s)}</text>`;
+// Width of a text line in the game font (trimmed render), for centring text next to an icon.
+async function textWidth(str, size) {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="400" height="60"><rect width="400" height="60" fill="#fff"/>
+    <text x="10" y="40" font-family="${FONT_FAMILY}" font-weight="${FONT_WEIGHT}" font-size="${size}">${str}</text></svg>`;
+  const { info } = await sharp(Buffer.from(svg)).trim({ background: '#fff' }).toBuffer({ resolveWithObject: true });
+  return info.width;
+}
 const gardens = [
   { name: 'Bống', stars: 32, week: 4, plots: [
     { soil: 'wet', sprite: 'crop_carot_young', top: 'Cà rốt 2/3', bottom: 'Đã tưới' },
@@ -743,10 +747,12 @@ const gardens = [
 ];
 const now = new Date('2026-12-08T03:00:00Z');   // 10:00 in Vietnam, daylight
 const layers = [{ input: png('topbar'), left: 0, top: 0 }];
-const svgText = [];
-const icon12 = async name => sharp(png(name)).resize(12, 12, { kernel: 'nearest' }).png().toBuffer();
+const texts = [];
+const icon12 = name => sharp(png(name)).resize(12, 12, { kernel: 'nearest' }).png().toBuffer();
 const star12 = await icon12('icon_star');
+const drop12 = await icon12('icon_drop');
 const icons = { HẠT: png('icon_seed'), GIÁ: png('icon_price'), VIỆC: png('icon_tasks') };
+const BROWN = '#5a3a1a';
 for (const [g, garden] of gardens.entries()) {
   const gx = g ? 244 : 2; const gy = 24;
   // scene.js sky: its lower 54 rows (sky and hills), stretched from 212 to 222 px wide
@@ -755,32 +761,41 @@ for (const [g, garden] of gardens.entries()) {
     .resize(222, 54, { kernel: 'nearest', fit: 'fill' }).png().toBuffer();
   layers.push({ input: sky, left: gx + 6, top: gy + 6 }, { input: png('garden_frame'), left: gx, top: gy });
   layers.push({ input: png('pill'), left: gx + 47, top: gy + 6 });
-  svgText.push(text(gx + 111, gy + 23, `Lời tuần +${garden.week}/10`, '#5a3a1a'));
-  layers.push({ input: star12, left: gx + 167, top: gy + 11 });
+  const pill = `Lời tuần +${garden.week}/10`;
+  const pw = await textWidth(pill, FONT_SIZE - 1);
+  const px0 = gx + 117 - Math.round((pw + 14) / 2);
+  texts.push(gameText(px0, textBaseline(gy + 6, 22, FONT_SIZE - 1), pill, { size: FONT_SIZE - 1, fill: BROWN, anchor: 'start' }));
+  layers.push({ input: star12, left: px0 + pw + 2, top: gy + 11 });
   for (const [p, plot] of garden.plots.entries()) {
     const px = gx + 8 + p * 74; const py = 92;
     layers.push({ input: png(`soil_${plot.soil}`), left: px, top: py });
     if (plot.sprite) layers.push({ input: png(plot.sprite), left: px + 3, top: py + 70 });
     layers.push({ input: png('plot_frame'), left: px, top: py });
-    svgText.push(text(px + 35, py + 17, plot.top, '#fff8e6'));
-    const bw = plot.star ? -7 : 0;
-    svgText.push(text(px + 35 + bw, py + 175, plot.bottom, plot.bottom === 'Đã tưới' ? '#a8dcff' : '#fff8e6'));
-    if (plot.star) layers.push({ input: star12, left: px + 35 + 15, top: py + 163 });
-    if (plot.bottom === 'Đã tưới') layers.push({ input: await icon12('icon_drop'), left: px + 3, top: py + 163 });
+    texts.push(gameText(px + 35, textBaseline(py, 22, FONT_SIZE_SMALL), plot.top, { size: FONT_SIZE_SMALL, outline: true }));
+    const watered = plot.bottom === 'Đã tưới';
+    const bw = await textWidth(plot.bottom, FONT_SIZE_SMALL);
+    const bx = px + 35 - Math.round((bw + (plot.star || watered ? 14 : 0)) / 2);
+    const y = textBaseline(py + 158, 22, FONT_SIZE_SMALL);
+    if (watered) {
+      layers.push({ input: drop12, left: bx, top: py + 163 });
+      texts.push(gameText(bx + 14, y, plot.bottom, { size: FONT_SIZE_SMALL, fill: '#a8dcff', anchor: 'start', outline: true }));
+    } else {
+      texts.push(gameText(bx, y, plot.bottom, { size: FONT_SIZE_SMALL, anchor: 'start', outline: true }));
+      if (plot.star) layers.push({ input: star12, left: bx + bw + 2, top: py + 163 });
+    }
   }
   layers.push({ input: png('button_bar'), left: gx + 6, top: gy + 250 });
   for (const [b, label] of ['HẠT', 'GIÁ', 'VIỆC'].entries()) {
     const bx = gx + 6 + 2 + b * 74;
-    layers.push({ input: icons[label], left: bx + 5, top: gy + 254 });
-    svgText.push(text(bx + 31, gy + 274, label, '#5a3a1a', 'start'));
+    layers.push({ input: icons[label], left: bx + 4, top: gy + 254 });
+    texts.push(gameText(bx + 48, textBaseline(gy + 251, 32), label, { fill: BROWN }));
   }
-  svgText.push(text(g ? 452 : 28, 18, String(garden.stars), '#fff8e6'));
+  texts.push(gameText(g ? 457 : 31, textBaseline(2, 20), String(garden.stars), { outline: true }));
   layers.push({ input: star12, left: g ? 432 : 6, top: 6 });
-  svgText.push(text(g ? 390 : 90, 18, garden.name, '#fff8e6'));
+  texts.push(gameText(g ? 390 : 90, textBaseline(2, 20), garden.name, { outline: true }));
 }
-svgText.push(text(240, 18, 'Thứ 3, 08/12/2026', '#fff8e6'));
-const overlay = `<svg xmlns="http://www.w3.org/2000/svg" width="480" height="320">
-  <style>text{font-family:${FONT_FAMILY};font-size:16px}</style>${svgText.join('')}</svg>`;
+texts.push(gameText(240, textBaseline(2, 20), 'Thứ 3, 08/12/2026', { outline: true }));
+const overlay = `<svg xmlns="http://www.w3.org/2000/svg" width="480" height="320">${texts.join('')}</svg>`;
 layers.push({ input: Buffer.from(overlay), left: 0, top: 0 });
 await sharp({ create: { width: 480, height: 320, channels: 3, background: { r: GUTTER[0], g: GUTTER[1], b: GUTTER[2] } } })
   .composite(layers).png().toFile(join(out, 'preview_main.png'));
