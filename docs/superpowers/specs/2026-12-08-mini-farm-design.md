@@ -174,6 +174,11 @@ Bản đã duyệt (mockup bản 3, lưu trong `.superpowers/brainstorm/.../farm
   - Mỗi cây (rau cải, cà rốt, bí ngô): mầm, cây non, chín, héo, và hình nhỏ cho bảng hạt.
   - Dùng chung: hạt mới gieo, cây chết, đất khô, đất ướt, khung gỗ, icon hạt / giá / việc / giọt nước / sao.
 - Hai bé có thể dùng nền khác nhau (bên trái đồng cỏ, bên phải đồi), giống nền hiện tại.
+- **Toàn bộ giao diện game theo phong cách pixel**, không chỉ cây trồng: thanh trên cùng, khung gỗ, nhãn
+  "Lời tuần", nhãn trên ô, dải nút, các màn Hạt / Giá / Việc, thông báo và hiệu ứng đều là pixel art
+  (viền khối, góc vuông bậc thang, bảng màu giới hạn, không gradient mượt hay bo tròn). Khung và nút là
+  PNG từ cùng script. Chữ phải hiển thị đúng dấu tiếng Việt. Nếu không có font pixel nào có đủ dấu thì
+  dùng font đậm, không khử răng cưa, đặt trên nền pixel, và ghi lý do vào kế hoạch.
 - **Duyệt hình trước**: tạo xong bộ ảnh thì cho ba mẹ xem trên trình duyệt và chỉnh, rồi mới ghép vào màn hình.
 
 ## 8. Web của ba mẹ
