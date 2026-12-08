@@ -9,7 +9,7 @@ import { Store } from '../src/store.js';
 import { createApp } from '../src/app.js';
 import { localDate, nextMidnight, validDate, weekStart } from '../src/time.js';
 import sharp from 'sharp';
-import { ACTIVITY_SCENES, get_pet_sprite } from '../src/render.js';
+import { ACTIVITY_SCENES, get_pet_sprite, pricesScreenSvg, taskScreenBadges } from '../src/render.js';
 
 const password = 'test-parent-password-123';
 const apiKey = 'test-device-key-at-least-24-characters';
@@ -557,12 +557,14 @@ test('game task completion grants EXP and game gold once, and returns a rendered
     body: { child: 'AN', task_id: task.id },
   });
   assert.equal(completed.status, 200);
+  assert.equal(completed.body.pet, undefined, 'task actions no longer return the pet');
   // 5 stars x 100 EXP; level 3 starts at 420 EXP and is still the first (egg) picture.
-  assert.equal(completed.body.pet.exp, 500);
-  assert.equal(completed.body.pet.level, 3);
-  assert.equal(completed.body.pet.form, 1);
-  assert.equal(completed.body.pet.stage, 'egg');
-  assert.ok(completed.body.pet.gold >= 10 && completed.body.pet.gold <= 20);
+  const petAfter = f.store.pet(childId);
+  assert.equal(petAfter.exp, 500);
+  assert.equal(petAfter.level, 3);
+  assert.equal(petAfter.form, 1);
+  assert.equal(petAfter.stage, 'egg');
+  assert.ok(petAfter.gold >= 10 && petAfter.gold <= 20);
   assert.equal(completed.body.task.completed, 1);
   assert.equal(completed.body.screen.screen_type, 'MAIN_SCREEN');
   assert.ok(completed.body.screen.hotspots.some(item => item.id === `PLOT_${childId}_0`
@@ -585,9 +587,9 @@ test('game task completion grants EXP and game gold once, and returns a rendered
       body: { child: childId, task_id: task.id, return_screen: 'tasks' },
     });
     assert.equal(undone.status, 200);
-    assert.equal(undone.body.pet.exp, 0);
-    assert.equal(undone.body.pet.gold, 0);
-    assert.equal(undone.body.pet.level, 1);
+    assert.equal(f.store.pet(childId).exp, 0);
+    assert.equal(f.store.pet(childId).gold, 0);
+    assert.equal(f.store.pet(childId).level, 1);
     assert.equal(undone.body.screen_type, 'TASK_SCREEN');
   }
   const replay = await f.request(`/tasks/${task.id}`, {
@@ -599,8 +601,9 @@ test('game task completion grants EXP and game gold once, and returns a rendered
   const secondCompletion = await f.request('/v1/action/complete-task', {
     method: 'POST', device: true, auth: false, body: { taskId: task.id },
   });
-  assert.equal(secondCompletion.body.pet.exp, 500);
-  assert.equal(secondCompletion.body.pet.gold, completed.body.pet.gold);
+  assert.equal(secondCompletion.status, 200);
+  assert.equal(f.store.pet(childId).exp, 500);
+  assert.equal(f.store.pet(childId).gold, petAfter.gold);
 });
 
 test('game interactions validate actions, charge game gold and render task hotspots', async t => {
@@ -781,37 +784,180 @@ test('emulator is served without exposing device credentials and uses same-origi
   assert.match(await page.text(), /href="\/emulator"/);
 });
 
+const SCREEN_IMAGE = /^http:\/\/.+\/static\/renders\/screen_[a-f0-9]{20}\.jpg$/;
+function deviceExecutor(f) {
+  return async hotspot => {
+    assert.ok(hotspot, 'hotspot exists');
+    assert.ok(hotspot.api.startsWith('/api/v1/'), hotspot.api);
+    assert.equal(hotspot.action, undefined);
+    const result = await f.request(hotspot.api.slice(4), {
+      method: hotspot.method, body: hotspot.body, device: true, auth: false, csrf: false,
+    });
+    assert.equal(result.status, 200, JSON.stringify(result.body));
+    assert.match(result.body.image_url, SCREEN_IMAGE);
+    assert.ok(result.body.hotspots.length <= 12, `${result.body.screen_type}: ${result.body.hotspots.length} hotspots`);
+    for (const item of result.body.hotspots) assert.ok(item.api.startsWith('/api/v1/'), item.api);
+    return result;
+  };
+}
+const bonus = (f, childId, amount, id) => f.request(`/children/${childId}/bonuses`, {
+  method: 'POST', body: { amount, reason: 'Thưởng', request_id: id } });
+
 test('all hotspot requests can be executed directly and return the next screen', async t => {
   const f = await fixture(t, '2026-10-27T03:00:00Z');
   const childId = await f.child('Bé An');
   const task = await f.task(childId);
-  f.store.pet(childId);
-  f.store.run('UPDATE game_profiles SET gold=100 WHERE child_id=?', childId);
-  const execute = hotspot => {
-    assert.ok(hotspot.api.startsWith('/api/v1/'));
-    assert.equal(hotspot.action, undefined);
-    return f.request(hotspot.api.slice(4), {
-      method: hotspot.method, body: hotspot.body, device: true, auth: false, csrf: false,
-    });
-  };
-  const main = (await f.request('/v1/screen/main', { device: true })).body;
-  assert.equal(main.screen_url, '/api/v1/screen/main');
-  // The farm routes (seeds, prices, farm actions) behind the other main-screen hotspots come in Task 5.
-  const tasks = await execute(main.hotspots.find(item => item.id === `BTN_TASKS_${childId}`));
+  await bonus(f, childId, 10, 'walk');
+  const execute = deviceExecutor(f);
+  const plot = screen => screen.body.hotspots.find(item => item.id === `PLOT_${childId}_0`);
+  // Farm cycle: main -> seeds -> plant -> water -> (next day) water -> (next day) sell.
+  const main = await execute({ api: '/api/v1/screen/main', method: 'GET' });
+  assert.equal(main.body.screen_url, '/api/v1/screen/main');
+  const seeds = await execute(plot(main));
+  assert.equal(seeds.body.screen_type, 'SEEDS_SCREEN');
+  assert.equal(seeds.body.hotspots.length, 4);
+  const balances = [f.store.balance(childId)];
+  const planted = await execute(seeds.body.hotspots.find(item => item.body?.crop === 'cai'));
+  assert.equal(planted.body.screen_type, 'MAIN_SCREEN');
+  assert.equal(planted.body.notice, 'Đã gieo Rau cải!');
+  balances.push(f.store.balance(childId));
+  assert.deepEqual(plot(planted).body, { child: childId, slot: 0, action: 'water' }, 'water hotspot present');
+  await execute(plot(planted));
+  balances.push(f.store.balance(childId));
+  f.setNow('2026-10-28T03:00:00Z');
+  const nextDay = await execute({ api: '/api/v1/screen/main', method: 'GET' });
+  await execute(plot(nextDay));
+  balances.push(f.store.balance(childId));
+  f.setNow('2026-10-29T03:00:00Z');
+  const ripeDay = await execute({ api: '/api/v1/screen/main', method: 'GET' });
+  assert.equal(plot(ripeDay).body.action, 'sell');
+  const sold = await execute(plot(ripeDay));
+  assert.equal(sold.body.notice, 'Bán Rau cải được 4⭐!');
+  balances.push(f.store.balance(childId));
+  assert.deepEqual(balances.slice(1).map((value, index) => value - balances[index]), [-1, -1, -1, 4]);
+  // The other main-screen buttons.
+  const prices = await execute(sold.body.hotspots.find(item => item.id === `BTN_PRICES_${childId}`));
+  assert.equal(prices.body.screen_type, 'PRICES_SCREEN');
+  const home = await execute(prices.body.hotspots.find(item => item.id === 'BTN_BACK_HOME'));
+  assert.equal(home.body.screen_type, 'MAIN_SCREEN');
+  const seedsButton = await execute(home.body.hotspots.find(item => item.id === `BTN_SEEDS_${childId}`));
+  assert.equal(seedsButton.body.screen_type, 'SEEDS_SCREEN');
+  assert.ok(seedsButton.body.hotspots.filter(item => item.body).every(item => item.body.slot === undefined),
+    'the HẠT button plants into the first empty plot');
+  await execute(seedsButton.body.hotspots.find(item => item.id === 'BTN_BACK_HOME'));
+  // Task screen: day navigation, complete, reload, back.
+  f.setNow('2026-10-27T03:00:00Z');
+  const tasks = await execute(main.body.hotspots.find(item => item.id === `BTN_TASKS_${childId}`));
   assert.equal(tasks.body.screen_type, 'TASK_SCREEN');
   const next = await execute(tasks.body.hotspots.find(item => item.id === 'BTN_NEXT_DAY'));
   assert.equal(next.body.date, '2026-10-28');
   const previous = await execute(next.body.hotspots.find(item => item.id === 'BTN_PREV_DAY'));
   assert.equal(previous.body.date, '2026-10-27');
   const completed = await execute(previous.body.hotspots.find(item => item.taskId === task.id));
-  assert.equal(completed.status, 200);
   assert.equal(completed.body.screen_type, 'TASK_SCREEN');
   assert.equal(completed.body.date, '2026-10-27');
-  assert.equal(completed.body.pet.exp, 500);
+  assert.equal(completed.body.pet, undefined, 'task actions no longer return the pet');
+  assert.equal(completed.body.task.completed, 1);
   const reloaded = await f.request(completed.body.screen_url.slice(4), { device: true });
   assert.equal(reloaded.body.screen_type, 'TASK_SCREEN');
   const back = await execute(completed.body.hotspots.find(item => item.id === 'BTN_BACK_HOME'));
   assert.equal(back.body.screen_type, 'MAIN_SCREEN');
+});
+
+test('farm refusals return 200 with notice and refresh_after_ms 4000', async t => {
+  const f = await fixture(t, '2026-10-27T03:00:00Z');
+  const childId = await f.child('Bé An');
+  const farm = body => f.request('/v1/action/farm', { method: 'POST', device: true, auth: false, csrf: false, body });
+  const refused = async (result, notice) => {
+    assert.equal(result.status, 200);
+    assert.equal(result.body.screen_type, 'MAIN_SCREEN');
+    assert.equal(result.body.notice, notice);
+    assert.equal(result.body.refresh_after_ms, 4000);
+    assert.equal(result.body.screen_url, '/api/v1/screen/main');
+    assert.match(result.body.image_url, SCREEN_IMAGE);
+  };
+  await refused(await farm({ child: childId, slot: 0, action: 'plant', crop: 'cai' }), 'Cần thêm sao, làm việc nhà nhé!');
+  await refused(await farm({ child: childId, slot: 1, action: 'water' }), 'Ô này trống mà!');
+  await bonus(f, childId, 20, 'refusals');
+  for (const slot of [0, 1, 2]) await farm({ child: 'AN', slot, action: 'plant', crop: 'cai' });
+  await refused(await farm({ child: childId, slot: 0, action: 'water' }), 'Tưới xong! 💧');
+  await refused(await farm({ child: childId, slot: 0, action: 'water' }), 'Hôm nay cây đã được tưới rồi, mai tưới tiếp nhé!');
+  await refused(await farm({ child: childId, action: 'plant', crop: 'bi' }), 'Vườn đầy rồi!');
+  const full = await f.request(`/v1/screen/seeds?child=${childId}`, { device: true, auth: false });
+  await refused(full, 'Vườn đầy rồi!');
+  const slotSeeds = await f.request(`/v1/screen/seeds?child=${childId}&slot=2`, { device: true, auth: false });
+  assert.equal(slotSeeds.body.screen_type, 'SEEDS_SCREEN', 'a chosen plot still opens the seed list');
+  assert.equal(f.store.balance(childId), 20 - 3 - 1);
+});
+
+test('farm action rejects bad input with 400', async t => {
+  const f = await fixture(t, '2026-10-27T03:00:00Z');
+  const childId = await f.child('Bé An');
+  const farm = body => f.request('/v1/action/farm', { method: 'POST', device: true, auth: false, csrf: false, body });
+  for (const body of [
+    { child: childId, slot: 0, action: 'dance' },
+    { child: childId, slot: 3, action: 'water' },
+    { child: childId, slot: '0', action: 'water' },
+    { child: childId, action: 'water' },
+    { child: childId, slot: 0, action: 'plant', crop: 'durian' },
+    { slot: 0, action: 'water' },
+  ]) {
+    const result = await farm(body);
+    assert.equal(result.status, 400, JSON.stringify(body));
+    assert.equal(typeof result.body.error, 'string');
+  }
+  assert.equal((await f.request(`/v1/screen/seeds?child=${childId}&slot=7`, { device: true, auth: false })).status, 400);
+  assert.equal((await f.request('/v1/screen/prices', { device: true, auth: false })).status, 400);
+  assert.equal((await f.request('/v1/action/farm', { method: 'POST', auth: false, csrf: false,
+    body: { child: childId, slot: 0, action: 'water' } })).status, 401);
+});
+
+test('prices screen shows week profit', async t => {
+  const f = await fixture(t, '2026-10-27T03:00:00Z');
+  const childId = await f.child('Bé An');
+  f.store.run(`INSERT INTO farm_sales(child_id,crop,sell,cost,profit,payout,week_start,created_at)
+    VALUES(?,?,?,?,?,?,?,?)`, childId, 'bi', 10, 7, 3, 10, weekStart(f.store.today()), f.store.timestamp());
+  const prices = await f.request(`/v1/screen/prices?child=${childId}`, { device: true, auth: false });
+  assert.equal(prices.status, 200);
+  assert.equal(prices.body.screen_type, 'PRICES_SCREEN');
+  assert.match(prices.body.image_url, SCREEN_IMAGE);
+  assert.equal(prices.body.week_profit, 3);
+  assert.equal(prices.body.cap, 10);
+  assert.deepEqual(prices.body.hotspots.map(item => [item.id, item.api, item.method]),
+    [['BTN_BACK_HOME', '/api/v1/screen/main', 'GET']]);
+  const svg = await pricesScreenSvg({ id: childId, name: 'Bé An', balance: 0 }, f.store.farm(childId));
+  assert.ok(svg.includes('Lời tuần này: +3/10'), 'week profit line');
+  // Rau cải: seed 1 + 2 days x 1 water = 3, sells for 4, profit 1.
+  assert.ok(svg.includes('>Rau cải<'));
+});
+
+test('task screen: approved tasks have no hotspot, pending tasks keep the uncomplete hotspot', async t => {
+  const f = await fixture(t, '2026-10-27T03:00:00Z');
+  const childId = await f.child('Bé An');
+  const open = await f.task(childId, 1);
+  const pending = await f.task(childId, 2);
+  const approved = await f.task(childId, 3);
+  const device = { method: 'POST', device: true, auth: false, csrf: false };
+  for (const item of [pending, approved]) {
+    const done = await f.request('/v1/action/complete-task', { ...device, body: { child: childId, task_id: item.id } });
+    assert.equal(done.status, 200);
+    assert.equal(done.body.pet, undefined);
+  }
+  await approve(f, approved.id);
+  const screen = await f.request(`/v1/screen/tasks?child=${childId}`, { device: true, auth: false });
+  assert.equal(screen.status, 200);
+  const byTask = id => screen.body.hotspots.find(item => item.taskId === id);
+  assert.equal(byTask(open.id).api, '/api/v1/action/complete-task');
+  assert.equal(byTask(pending.id).api, '/api/v1/action/uncomplete-task');
+  assert.equal(byTask(approved.id), undefined, 'approved tasks are locked');
+  assert.deepEqual(screen.body.hotspots.filter(item => !item.taskId).map(item => item.id),
+    ['BTN_PREV_DAY', 'BTN_NEXT_DAY', 'BTN_BACK_HOME']);
+  const badges = await taskScreenBadges(f.store.day(childId, f.store.today()));
+  assert.deepEqual(badges, [null, 'badge_pending', 'badge_approved']);
+  for (let index = 0; index < 9; index++) await f.task(childId, 1);
+  const many = await f.request(`/v1/screen/tasks?child=${childId}`, { device: true, auth: false });
+  assert.ok(many.body.hotspots.length <= 11);
+  assert.equal(many.body.hotspots.filter(item => item.taskId).length, 7, '8 tasks shown, one approved');
 });
 
 test('play and heal render an activity scene with the matching place and EXP', async t => {

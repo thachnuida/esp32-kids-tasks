@@ -8,7 +8,7 @@ import { pickPetQuote } from './pet-quotes.js';
 import { animalForm } from './progression.js';
 import { renderScene } from './scene.js';
 import { FONT_SIZE, FONT_SIZE_SMALL, gameText, loadFonts, textBaseline } from './fonts.js';
-import { weekday } from './time.js';
+import { localDate, weekday } from './time.js';
 
 // Register the game font before any SVG text is rendered in this process (see fonts.js).
 await loadFonts();
@@ -283,6 +283,35 @@ async function growingLabel(plot) {
   return `${short} ${progress}`;
 }
 
+const INLINE_ICONS = { '⭐': 'star', '💧': 'drop' };
+const SPACE_WIDTH = 4;
+
+/**
+ * One centred line of text where ⭐ and 💧 are drawn as the 12px pixel icons (the font has no such
+ * glyphs and the fallback emoji clash with the pixel art). Returns { texts, layers }.
+ */
+async function iconLine(centerX, baseline, line, { size = FONT_SIZE, fill = BROWN } = {}) {
+  const icons = await smallIcons();
+  const parts = String(line).split(/(⭐|💧)/u).filter(Boolean);
+  const pieces = await Promise.all(parts.map(async part => {
+    if (INLINE_ICONS[part]) return { icon: icons[INLINE_ICONS[part]], width: 14 };
+    const trimmed = part.trim();
+    // textWidth trims the render, so spaces at the edges of a piece are added back by hand.
+    const lead = part !== part.trimStart() ? SPACE_WIDTH : 0;
+    const trail = part !== part.trimEnd() ? SPACE_WIDTH : 0;
+    return { text: trimmed, lead, width: lead + (trimmed ? await textWidth(trimmed, size) : 0) + trail };
+  }));
+  let x = Math.round(centerX - pieces.reduce((sum, piece) => sum + piece.width, 0) / 2);
+  const texts = [];
+  const layers = [];
+  for (const piece of pieces) {
+    if (piece.icon) layers.push({ input: piece.icon, left: x + 1, top: Math.round(baseline - size * 0.36 - 6) });
+    else if (piece.text) texts.push(gameText(x + piece.lead, baseline, piece.text, { size, fill, anchor: 'start' }));
+    x += piece.width;
+  }
+  return { texts, layers };
+}
+
 /** Notice lines: one line if it fits the box, otherwise split into two balanced lines. */
 async function noticeLines(text) {
   if (await textWidth(text) <= 196) return [text];
@@ -364,8 +393,12 @@ async function mainScreenPlan(children, selectedDate, { now = new Date(), notice
       const top = 154;
       layers.push({ input: farmAsset('notice_box'), left: gx + 9, top });
       const lines = await noticeLines(String(notice.text));
-      lines.forEach((line, index) => texts.push(gameText(gx + 117,
-        textBaseline(top + (lines.length === 1 ? 0 : 6 + index * 22), lines.length === 1 ? 56 : 22), line, { fill: BROWN })));
+      for (const [index, line] of lines.entries()) {
+        const drawn = await iconLine(gx + 117,
+          textBaseline(top + (lines.length === 1 ? 0 : 6 + index * 22), lines.length === 1 ? 56 : 22), line);
+        texts.push(...drawn.texts);
+        layers.push(...drawn.layers);
+      }
     }
   }
   if (!visible.length) texts.push(gameText(240, 170, 'Chưa có hồ sơ trẻ', { outline: true }));
@@ -490,66 +523,226 @@ export async function renderActivityScreen(child, slot, action, expGained,
   };
 }
 
-export async function renderTaskScreen(child, tasks, selectedDate) {
-  console.log(tasks);
-  const date = new Date(`${selectedDate}T00:00:00Z`);
-  const day = new Intl.DateTimeFormat('vi-VN', {  weekday: 'short',
-  year: 'numeric',
-  month: 'numeric',
-  day: 'numeric' }).format(date);
-  const background = await sharp(join(serverDirectory, 'static', 'assets', 'screens', 'tasks.jpg'))
-  .resize(width, height, { fit: 'fill' }).jpeg().toBuffer();
-  const entries = tasks.slice(0, 8).map((task, index) => {
-    const column = index % 2;
-    const row = Math.floor(index / 2);
-    const x = 10 + column * 235;
-    const y = 80 + row * 50;
-    // ${task.completed ? `<path d="m${x + 12} ${y + 19} 4 4 7-8" fill="none" stroke="white" stroke-width="2"/>` : ''}
-    // <rect x="${x + 9}" y="${y + 11}" width="16" height="16" rx="4" fill="${task.completed ? '#55ad75' : '#fff'}" stroke="#81a293"/>
-      
-    return `<rect x="${x}" y="${y}" width="225" height="38" rx="8" fill="${task.completed ? '#bcf8a0' : '#ffc89b'}" stroke="#5f4006be"/>
-      
-      <text x="${x + 33}" y="${y + 25}" class="task">${escapeXml(String(task.title).slice(0, 28))}</text>
-      `;
-  }).join('');
-  const hotspots = [
-    { id: 'BTN_PREV_DAY', x1: 72, y1: 16, x2: 129, y2: 50,
-      api: `/api/v1/screen/tasks?child=${child.id}&date=prev&from=${selectedDate}`, method: 'GET' },
-    { id: 'BTN_NEXT_DAY', x1: 349, y1: 16, x2: 406, y2: 50,
-      api: `/api/v1/screen/tasks?child=${child.id}&date=next&from=${selectedDate}`, method: 'GET' },
-    ...tasks.slice(0, 8).map((task, index) => {
-      const column = index % 2;
-      const row = Math.floor(index / 2);
-      const x = 10 + column * 235;
-      const y = 80 + row * 50;
-      return { id: `TASK_${task.id}`, x1: x, y1: y, x2: x + 225, y2: y + 38, taskId: task.id,
-        api: task.completed ? '/api/v1/action/uncomplete-task' : '/api/v1/action/complete-task', method: 'POST',
-        body: { child: child.id, task_id: task.id, return_screen: 'tasks' } };
-    }),
-    { id: 'BTN_BACK_HOME', x1: 413, y1: 16, x2: 463, y2: 50,
-      api: '/api/v1/screen/main', method: 'GET' },
+// ---------- Panel screens: seeds, prices, tasks (spec §6) ----------
+// Backgrounds from gen_farm.mjs. panel_bg: plaques (y 10-44) x 12-112 (balance), 136-344 (title),
+// green back button 364-468; cream panel x 8-472, y 50-312. tasks_bg: plaques x 12-68 (name),
+// 72-130 (prev), 136-346 (date), 348-406 (next), 412-464 (home); dark panel x 8-472, y 50-312.
+const PLAQUE = { top: 10, height: 34 };
+const PANEL_BACK = { id: 'BTN_BACK_HOME', x1: 364, y1: 6, x2: 472, y2: 48, api: '/api/v1/screen/main', method: 'GET' };
+const LOSS_TEXT = '#b03a2e';
+const PROFIT_TEXT = '#2f7a2a';
+
+/** Shortens text with "…" until it is at most maxWidth pixels wide. */
+async function fitText(text, maxWidth, size = FONT_SIZE) {
+  let value = String(text);
+  if (await textWidth(value, size) <= maxWidth) return value;
+  let characters = [...value];
+  while (characters.length > 1) {
+    characters = characters.slice(0, -1);
+    value = `${characters.join('').trimEnd()}…`;
+    if (await textWidth(value, size) <= maxWidth) return value;
+  }
+  return value;
+}
+
+/**
+ * Text followed by a 12px star icon, as one unit placed by `anchor` (start | middle | end) at x.
+ * Returns { text, layer } for the SVG text and the sharp composite input of the star.
+ */
+async function starText(x, baseline, text, { size = FONT_SIZE, fill = BROWN, anchor = 'middle', outline = false } = {}) {
+  const { star } = await smallIcons();
+  const total = await textWidth(text, size) + 14;
+  const left = Math.round(anchor === 'start' ? x : anchor === 'end' ? x - total : x - total / 2);
+  return {
+    text: gameText(left, baseline, text, { size, fill, anchor: 'start', outline }),
+    layer: { input: star, left: left + total - 12, top: Math.round(baseline - size * 0.36 - 6) },
+  };
+}
+
+/** Balance plaque (left) and title plaque shared by the seeds and prices screens. */
+async function panelHeader(child, title) {
+  const balance = await starText(62, textBaseline(PLAQUE.top, PLAQUE.height), String(child.balance ?? 0),
+    { fill: '#fff8e6', outline: true });
+  return {
+    layers: [balance.layer],
+    texts: [balance.text,
+      gameText(240, textBaseline(PLAQUE.top, PLAQUE.height), await fitText(title, 196), { outline: true }),
+      gameText(428, textBaseline(PLAQUE.top, PLAQUE.height), 'Về', { outline: true })],
+  };
+}
+
+async function renderPanel(background, layers, texts) {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}">${texts.join('')}</svg>`;
+  const screen = await sharp(farmAsset(background))
+    .composite([...layers, { input: Buffer.from(svg), left: 0, top: 0 }]).png().toBuffer();
+  return saveJpeg(await jpegWithin(JPEG_MAX_BYTES, quality => sharp(screen).jpeg({ quality })));
+}
+
+const SEED_CARD = { width: 144, height: 200, top: 82, x: index => 16 + index * 152 };
+
+/**
+ * Seed picker: three seed cards (icon, name, seed price, days, sell price) and a back button.
+ * Tapping a card plants that crop into `slot`, or into the first empty plot when slot is undefined.
+ * @param {{id:number,name:string,balance:number}} child
+ * @param {object} farm store.farm(child.id)
+ */
+export async function renderSeedsScreen(child, farm, slot) {
+  await loadFonts();
+  const header = await panelHeader(child, slot === undefined ? 'Chọn hạt giống' : `Chọn hạt cho ô ${slot + 1}`);
+  const layers = [...header.layers];
+  const texts = [...header.texts];
+  const hotspots = [];
+  const crops = (farm.crops ?? []).slice(0, 3);
+  for (const [index, crop] of crops.entries()) {
+    const x = SEED_CARD.x(index);
+    const y = SEED_CARD.top;
+    const center = x + SEED_CARD.width / 2;
+    layers.push({ input: farmAsset('card_seed'), left: x, top: y });
+    if (existsSync(farmAsset(`crop_${crop.key}_icon`))) {
+      layers.push({ input: farmAsset(`crop_${crop.key}_icon`), left: center - 32, top: y + 22 });
+    }
+    texts.push(gameText(center, y + 116, await fitText(crop.name, 128), { fill: BROWN }));
+    const seed = await starText(center, y + 140, `Hạt ${crop.seed}`,
+      { fill: (child.balance ?? 0) < crop.seed ? LOSS_TEXT : BROWN });
+    const sell = await starText(center, y + 186, `Bán ${crop.sell}`, { fill: PROFIT_TEXT });
+    layers.push(seed.layer, sell.layer);
+    texts.push(seed.text, gameText(center, y + 163, `${crop.days} ngày`, { fill: BROWN }), sell.text);
+    hotspots.push({ id: `SEED_${crop.key}`, x1: x, y1: y, x2: x + SEED_CARD.width, y2: y + SEED_CARD.height,
+      api: '/api/v1/action/farm', method: 'POST',
+      body: { child: child.id, ...(slot === undefined ? {} : { slot }), action: 'plant', crop: crop.key } });
+  }
+  hotspots.push({ ...PANEL_BACK });
+  return { image: await renderPanel('panel_bg', layers, texts), hotspots,
+    screen_url: `/api/v1/screen/seeds?child=${child.id}${slot === undefined ? '' : `&slot=${slot}`}` };
+}
+
+// Prices table columns (centre x); the crop column is icon + name from x 18.
+const PRICE_COLUMNS = [
+  { key: 'seed', label: 'Hạt', x: 168 }, { key: 'days', label: 'Ngày', x: 218, plain: true },
+  { key: 'water', label: 'Tưới', x: 270 }, { key: 'cost', label: 'Vốn', x: 324 },
+  { key: 'sell', label: 'Bán', x: 378 }, { key: 'profit', label: 'Lời', x: 436 },
+];
+
+/** Price rows: seed, days, water for the whole crop, total cost, sell price and profit. */
+export function priceRows(farm) {
+  return (farm.crops ?? []).slice(0, 3).map(crop => {
+    const water = crop.days * (farm.water_cost ?? 0);
+    const cost = crop.seed + water;
+    return { ...crop, water, cost, profit: crop.sell - cost };
+  });
+}
+
+async function pricesScreenPlan(child, farm) {
+  await loadFonts();
+  const header = await panelHeader(child, `Bảng giá của ${child.name}`);
+  const layers = [...header.layers];
+  const texts = [...header.texts];
+  const headerBaseline = textBaseline(56, 26, FONT_SIZE_SMALL);
+  texts.push(gameText(52, headerBaseline, 'Cây', { size: FONT_SIZE_SMALL, fill: '#8a6a44', anchor: 'start' }));
+  for (const column of PRICE_COLUMNS) {
+    if (column.plain) {
+      texts.push(gameText(column.x, headerBaseline, column.label, { size: FONT_SIZE_SMALL, fill: '#8a6a44' }));
+      continue;
+    }
+    const label = await starText(column.x, headerBaseline, column.label, { size: FONT_SIZE_SMALL, fill: '#8a6a44' });
+    layers.push(label.layer);
+    texts.push(label.text);
+  }
+  const rule = y => `<rect x="16" y="${y}" width="448" height="2" fill="#dcc596"/>`;
+  texts.push(rule(84));
+  for (const [index, row] of priceRows(farm).entries()) {
+    const top = 88 + index * 48;
+    const icon = farmAsset(`crop_${row.key}_icon`);
+    if (existsSync(icon)) {
+      layers.push({ input: await sharp(icon).resize(32, 32, { kernel: 'nearest' }).png().toBuffer(), left: 16, top: top + 6 });
+    }
+    const baseline = textBaseline(top, 44);
+    texts.push(gameText(52, baseline, await fitText(row.name, 84), { fill: BROWN, anchor: 'start' }));
+    for (const column of PRICE_COLUMNS) {
+      const value = row[column.key];
+      const fill = column.key === 'profit' ? (value > 0 ? PROFIT_TEXT : LOSS_TEXT) : BROWN;
+      texts.push(gameText(column.x, baseline, column.key === 'profit' && value > 0 ? `+${value}` : String(value), { fill }));
+    }
+    texts.push(rule(top + 46));
+  }
+  const week = await starText(240, 260, `Lời tuần này: +${farm.week_profit ?? 0}/${farm.cap ?? 0}`, { fill: PROFIT_TEXT });
+  layers.push(week.layer);
+  texts.push(week.text,
+    gameText(240, 286, `Tưới mỗi ngày ${farm.water_cost ?? 0} sao. Lời tối đa ${farm.cap ?? 0} sao mỗi tuần.`,
+      { size: FONT_SIZE_SMALL, fill: '#8a6a44' }));
+  return { layers, texts };
+}
+
+/** The prices screen's text overlay (SVG), for tests. */
+export async function pricesScreenSvg(child, farm) {
+  const { texts } = await pricesScreenPlan(child, farm);
+  return texts.join('');
+}
+
+/**
+ * Price list: per crop the seed price, days, water for the whole crop, total cost, sell price and
+ * profit, then this week's profit against the weekly cap. One hotspot: back to the main screen.
+ */
+export async function renderPricesScreen(child, farm) {
+  const { layers, texts } = await pricesScreenPlan(child, farm);
+  return { image: await renderPanel('panel_bg', layers, texts), hotspots: [{ ...PANEL_BACK }],
+    screen_url: `/api/v1/screen/prices?child=${child.id}` };
+}
+
+const TASK_CARD = { width: 226, height: 40, x: column => 12 + column * 230, y: row => 64 + row * 62 };
+const MAX_TASKS = 8;
+const taskBadge = task => (!task.completed ? null : task.approved_at ? 'badge_approved' : 'badge_pending');
+
+/** Badge asset per shown task (null when not done), for tests. */
+export async function taskScreenBadges(tasks) {
+  return tasks.slice(0, MAX_TASKS).map(taskBadge);
+}
+
+/**
+ * Task list for one day: up to 8 task cards (pending tasks get the hourglass badge, approved tasks
+ * the star badge and no hotspot), previous/next day and home buttons.
+ */
+export async function renderTaskScreen(child, tasks, selectedDate, { today = localDate() } = {}) {
+  await loadFonts();
+  const { star } = await smallIcons();
+  const layers = [];
+  const plaqueBaseline = textBaseline(PLAQUE.top, PLAQUE.height);
+  const nameSize = await textWidth(child.name) <= 50 ? FONT_SIZE : FONT_SIZE_SMALL;
+  const texts = [
+    gameText(40, textBaseline(PLAQUE.top, PLAQUE.height, nameSize), await fitText(child.name, 50, nameSize),
+      { size: nameSize, outline: true }),
+    gameText(241, plaqueBaseline, formatScreenDate(selectedDate),
+      { fill: selectedDate === today ? '#ffd23f' : '#fff8e6', outline: true }),
   ];
-
-  const isToday = selectedDate === new Date().toISOString().slice(0, 10);
-
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 480 320">
-    <style>
-      text{font-family:Arial,sans-serif;fill:#283444}
-      .title{font-size:15px;font-weight:bold;fill: #fff;}
-      .title-today{font-size:15px;font-weight:bold;fill: #D5B301;}
-      .small{font-size:11px}
-      .task{font-size:16px;font-weight:bold}
-      .reward{font-size:10px;fill:#54816c}
-      </style>
-    
-    <image width="480" height="320" href="data:image/jpeg;base64,${background.toString('base64')}"/>
-
-    <text x="42" y="31" text-anchor="middle" class="title">${escapeXml(child.name)}</text>
-    <text x="240" y="33" text-anchor="middle" class="${isToday ? 'title-today' : 'title'}">${escapeXml(day)}</text>
-    ${entries || '<text x="240" y="160" text-anchor="middle" class="small">Ngày này chưa có công việc</text>'}
-
-  </svg>`;
-  return { image: await writeJpeg(svg), hotspots,
+  const hotspots = [
+    { id: 'BTN_PREV_DAY', x1: 70, y1: 6, x2: 132, y2: 48,
+      api: `/api/v1/screen/tasks?child=${child.id}&date=prev&from=${selectedDate}`, method: 'GET' },
+    { id: 'BTN_NEXT_DAY', x1: 346, y1: 6, x2: 408, y2: 48,
+      api: `/api/v1/screen/tasks?child=${child.id}&date=next&from=${selectedDate}`, method: 'GET' },
+  ];
+  for (const [index, task] of tasks.slice(0, MAX_TASKS).entries()) {
+    const x = TASK_CARD.x(index % 2);
+    const y = TASK_CARD.y(Math.floor(index / 2));
+    const baseline = textBaseline(y, 36);
+    const badge = taskBadge(task);
+    layers.push({ input: farmAsset('card'), left: x, top: y });
+    // Stars at the right, left of the badge spot; the title fills the rest.
+    const starsRight = x + 190;
+    const starsWidth = await textWidth(String(task.stars));
+    texts.push(gameText(starsRight - 14, baseline, String(task.stars), { fill: BROWN, anchor: 'end' }));
+    layers.push({ input: star, left: starsRight - 12, top: y + 12 });
+    const titleWidth = starsRight - 14 - starsWidth - 8 - (x + 10);
+    texts.push(gameText(x + 10, baseline, await fitText(task.title, titleWidth),
+      { fill: task.approved_at ? '#8a6a44' : BROWN, anchor: 'start' }));
+    if (badge) layers.push({ input: farmAsset(badge), left: x + 194, top: y + 4 });
+    if (task.approved_at) continue;   // approved by a parent: locked on the device
+    hotspots.push({ id: `TASK_${task.id}`, x1: x, y1: y, x2: x + TASK_CARD.width, y2: y + TASK_CARD.height,
+      taskId: task.id, api: task.completed ? '/api/v1/action/uncomplete-task' : '/api/v1/action/complete-task',
+      method: 'POST', body: { child: child.id, task_id: task.id, return_screen: 'tasks' } });
+  }
+  if (!tasks.length) texts.push(gameText(240, 186, 'Ngày này chưa có công việc', { outline: true }));
+  hotspots.push({ id: 'BTN_BACK_HOME', x1: 410, y1: 6, x2: 470, y2: 48, api: '/api/v1/screen/main', method: 'GET' });
+  return { image: await renderPanel('tasks_bg', layers, texts), hotspots,
     screen_url: `/api/v1/screen/tasks?child=${child.id}&date=${selectedDate}` };
 }
 
@@ -574,10 +767,6 @@ async function composeScreen(base, sprites, overlaySvg) {
   })));
   if (overlaySvg) composites.push({ input: Buffer.from(overlaySvg), left: 0, top: 0 });
   return sharp(base).composite(composites).png({ compressionLevel: 0 }).toBuffer();
-}
-
-async function writeJpeg(svg) {
-  return saveJpeg(await sharp(Buffer.from(svg)).resize(width, height).jpeg({ quality: JPEG_QUALITY }).toBuffer());
 }
 
 /** Store a JPEG under a content-hash name, so identical content reuses the same URL. */

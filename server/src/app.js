@@ -3,7 +3,8 @@ import { createHash, randomBytes, scryptSync, timingSafeEqual } from 'node:crypt
 import { fileURLToPath } from 'node:url';
 import { HttpError } from './store.js';
 import { addDays, validDate } from './time.js';
-import { animalSpriteUrl, petState, renderActivityScreen, renderMainScreen, renderTaskScreen } from './render.js';
+import { animalSpriteUrl, petState, renderActivityScreen, renderMainScreen, renderPricesScreen, renderSeedsScreen,
+  renderTaskScreen } from './render.js';
 
 const hash = value => createHash('sha256').update(value).digest('hex');
 const equal = (a, b) => timingSafeEqual(createHash('sha256').update(a).digest(), createHash('sha256').update(b).digest());
@@ -204,10 +205,51 @@ export function createApp({ store, parentPassword, deviceApiKey, cookieSecure = 
       'SELECT id FROM children WHERE active=1 ORDER BY id LIMIT 1')[0]?.id);
     const selectedDate = screenDate(req.query.date, req.query.from);
     const tasks = store.day(child.id, selectedDate);
-    const rendered = await renderTaskScreen(child, tasks, selectedDate);
+    const rendered = await renderTaskScreen(child, tasks, selectedDate, { today: store.today() });
     screenResponse(req, res, 'TASK_SCREEN', rendered, {
       child: { id: child.id, name: child.name }, date: selectedDate,
     });
+  });
+  // Main screen after a farm step; `notice` is drawn over that child's garden (refresh after 4 s).
+  const farmMainScreen = async (req, res, child, notice) => {
+    const dashboard = store.snapshot(false);
+    const rendered = await renderMainScreen(dashboard.children, dashboard.date,
+      notice ? { notice: { childId: child.id, text: notice } } : {});
+    screenResponse(req, res, 'MAIN_SCREEN', rendered, {
+      date: dashboard.date, notice, child: { id: child.id, name: child.name },
+      children: dashboard.children.map(item => ({ id: item.id, name: item.name, balance: item.balance })),
+    });
+  };
+  const plotSlot = value => {
+    if (value === undefined) return undefined;
+    if (typeof value !== 'string' || !/^[0-2]$/.test(value)) throw new HttpError(400, 'Ô đất không hợp lệ.');
+    return Number(value);
+  };
+  app.get('/api/v1/screen/seeds', async (req, res) => {
+    const child = store.resolveChild(req.query.child);
+    const slot = plotSlot(req.query.slot);
+    const farm = store.farm(child.id);
+    if (slot === undefined && farm.plots.every(plot => plot.state !== 'empty')) {
+      return farmMainScreen(req, res, child, 'Vườn đầy rồi!');
+    }
+    const rendered = await renderSeedsScreen({ ...child, balance: store.balance(child.id) }, farm, slot);
+    screenResponse(req, res, 'SEEDS_SCREEN', rendered, { child: { id: child.id, name: child.name }, slot: slot ?? null });
+  });
+  app.get('/api/v1/screen/prices', async (req, res) => {
+    const child = store.resolveChild(req.query.child);
+    const farm = store.farm(child.id);
+    const rendered = await renderPricesScreen({ ...child, balance: store.balance(child.id) }, farm);
+    screenResponse(req, res, 'PRICES_SCREEN', rendered, {
+      child: { id: child.id, name: child.name }, week_profit: farm.week_profit, cap: farm.cap,
+    });
+  });
+  // Game refusals (no stars, already watered, garden full, ...) come back as a notice on the main
+  // screen with HTTP 200 so the device can show them; only malformed input is a 400.
+  app.post('/api/v1/action/farm', async (req, res) => {
+    const child = store.resolveChild(req.body.child);
+    const { notice } = store.farmAction(child.id,
+      { slot: req.body.slot, action: req.body.action, crop: req.body.crop });
+    await farmMainScreen(req, res, child, notice);
   });
   app.post('/api/v1/action/interact', async (req, res) => {
     const child = store.resolveChild(req.body.child);
@@ -229,7 +271,9 @@ export function createApp({ store, parentPassword, deviceApiKey, cookieSecure = 
       },
     });
   });
-  app.post('/api/v1/action/complete-task', async (req, res) => {
+  // complete-task marks a task done (waiting for a parent's approval); uncomplete-task undoes it.
+  // An approved task cannot be unchecked from the device (409 from store.editTask).
+  const taskAction = completed => async (req, res) => {
     const taskId = integer(req.body.task_id ?? req.body.taskId, 'ID công việc');
     const taskBefore = store.get('SELECT * FROM tasks WHERE id=? AND deleted=0', taskId);
     if (!taskBefore) throw new HttpError(404, 'Không tìm thấy công việc.');
@@ -240,17 +284,16 @@ export function createApp({ store, parentPassword, deviceApiKey, cookieSecure = 
     if (req.body.return_screen !== undefined && req.body.return_screen !== 'tasks') {
       throw new HttpError(400, 'return_screen không hợp lệ.');
     }
-    const task = store.editTask(taskId, { completed: 1 }, true);
+    const task = store.editTask(taskId, { completed }, true);
     const child = store.child(task.child_id);
-    const pet = store.pet(task.child_id);
     const dashboard = store.snapshot(false);
     const returnTasks = req.body.return_screen === 'tasks';
     const rendered = returnTasks
-      ? await renderTaskScreen(child, store.day(child.id, task.date), task.date)
+      ? await renderTaskScreen(child, store.day(child.id, task.date), task.date, { today: store.today() })
       : await renderMainScreen(dashboard.children, dashboard.date);
     const screenType = returnTasks ? 'TASK_SCREEN' : 'MAIN_SCREEN';
     screenResponse(req, res, screenType, rendered, {
-      task, child: { id: child.id, name: child.name }, pet,
+      task, child: { id: child.id, name: child.name },
       date: returnTasks ? task.date : dashboard.date,
       screen: {
         screen_type: screenType,
@@ -259,39 +302,9 @@ export function createApp({ store, parentPassword, deviceApiKey, cookieSecure = 
         screen_url: rendered.screen_url,
       },
     });
-  });
-
-   app.post('/api/v1/action/uncomplete-task', async (req, res) => {
-     const taskId = integer(req.body.task_id ?? req.body.taskId, 'ID công việc');
-     const taskBefore = store.get('SELECT * FROM tasks WHERE id=? AND deleted=0', taskId);
-     if (!taskBefore) throw new HttpError(404, 'Không tìm thấy công việc.');
-     if (req.body.child !== undefined
-       && store.resolveChild(req.body.child).id !== taskBefore.child_id) {
-       throw new HttpError(409, 'Công việc không thuộc về trẻ đã chọn.');
-     }
-     if (req.body.return_screen !== undefined && req.body.return_screen !== 'tasks') {
-       throw new HttpError(400, 'return_screen không hợp lệ.');
-     }
-     const task = store.editTask(taskId, { completed: 0 }, true);
-     const child = store.child(task.child_id);
-     const pet = store.pet(task.child_id);
-     const dashboard = store.snapshot(false);
-     const returnTasks = req.body.return_screen === 'tasks';
-     const rendered = returnTasks
-       ? await renderTaskScreen(child, store.day(child.id, task.date), task.date)
-       : await renderMainScreen(dashboard.children, dashboard.date);
-     const screenType = returnTasks ? 'TASK_SCREEN' : 'MAIN_SCREEN';
-     screenResponse(req, res, screenType, rendered, {
-       task, child: { id: child.id, name: child.name }, pet,
-       date: returnTasks ? task.date : dashboard.date,
-       screen: {
-         screen_type: screenType,
-         image_url: `${imageBaseUrl(req)}${rendered.image}`,
-         hotspots: rendered.hotspots,
-         screen_url: rendered.screen_url,
-       },
-     });
-   });
+  };
+  app.post('/api/v1/action/complete-task', taskAction(1));
+  app.post('/api/v1/action/uncomplete-task', taskAction(0));
 
   app.use('/api', (req, res, next) => {
     const cookie = req.headers.cookie?.split(';').map(part => part.trim()).find(part => part.startsWith(`${cookieName}=`));

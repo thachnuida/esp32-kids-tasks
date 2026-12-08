@@ -92,6 +92,15 @@ test('notice adds refresh_after_ms 4000', async () => {
   assert.ok(svg.includes('>Vườn đầy rồi</text>'));
 });
 
+test('notice draws ⭐ and 💧 as the pixel icons, not emoji glyphs', async () => {
+  for (const [text, words] of [['Bán Rau cải được 4⭐!', ['>Bán Rau cải được 4</text>', '>!</text>']],
+    ['Tưới xong! 💧', ['>Tưới xong!</text>']]]) {
+    const svg = await mainScreenSvg(kids(), '2026-12-08', { notice: { childId: 2, text } });
+    assert.ok(!svg.includes('⭐') && !svg.includes('💧'), text);
+    for (const word of words) assert.ok(svg.includes(word), `${text}: ${word}`);
+  }
+});
+
 test('scenery follows Vietnam time, daily weather and 10-minute visitors; skyOnly draws the garden sky', async () => {
   const { renderScene, sceneWeather } = await import('../src/scene.js');
   const brightness = async png => {
