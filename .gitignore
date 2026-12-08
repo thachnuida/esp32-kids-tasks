@@ -3,4 +3,5 @@
 server/.env
 server/data/
 server/coverage/
-server/static/renders/.superpowers/
+server/static/renders/
+.superpowers/
