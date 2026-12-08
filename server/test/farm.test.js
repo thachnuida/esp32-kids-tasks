@@ -91,8 +91,8 @@ test('dead plot: sell refused, clear frees it, money is lost', t => {
   day(3);
   assert.equal(store.farm(1).plots[0].state, 'dead');
   const before = store.balance(1);
-  assert.notEqual(act({ action: 'sell', slot: 0 }).notice, null);
-  assert.notEqual(act({ action: 'water', slot: 0 }).notice, 'Tưới xong! 💧');
+  assert.equal(act({ action: 'sell', slot: 0 }).notice, 'Cây đã chết rồi, hãy dọn ô đất nhé!');
+  assert.equal(act({ action: 'water', slot: 0 }).notice, 'Cây đã chết rồi, hãy dọn ô đất nhé!');
   assert.equal(store.balance(1), before);
   assert.equal(act({ action: 'clear', slot: 0 }).notice, 'Đã dọn ô đất.');
   assert.equal(store.farm(1).plots[0].state, 'empty');
@@ -111,8 +111,8 @@ test('weekly cap: profits 3,3,3 then 1, 5th returns cost with cap notice, Monday
   // Mon 7 .. sells on Tue 8, Wed 9 (plant on 8), Thu 10, Fri 11
   const r1 = sale(0);
   assert.equal(r1.notice, 'Bán Rau cải được 6⭐!');
-  const r2 = sale(1);
-  const r3 = sale(2);
+  sale(1);
+  sale(2);
   assert.equal(store.farm(1).week_profit, 9);
   const r4 = sale(3);
   assert.equal(r4.notice, 'Bán Rau cải được 4⭐!');
@@ -120,8 +120,7 @@ test('weekly cap: profits 3,3,3 then 1, 5th returns cost with cap notice, Monday
   const before = store.balance(1);
   const r5 = sale(4);
   assert.equal(r5.notice, 'Tuần này vườn đã lời đủ 10⭐ rồi!');
-  assert.equal(store.balance(1) - before, 3 - 3);
-  void r2; void r3;
+  assert.equal(store.balance(1) - before, 0); // cost 3 repaid, no profit
   day(7); // Monday 14th
   assert.equal(store.farm(1).week_profit, 0);
 });
@@ -177,7 +176,6 @@ test('not enough stars and negative balance', t => {
 
 test('stale action', t => {
   const { store, day, act } = fixture(t);
-  const before = store.balance(1);
   assert.equal(act({ action: 'sell', slot: 1 }).notice, 'Ô này trống mà!');
   assert.equal(act({ action: 'water', slot: 1 }).notice, 'Ô này trống mà!');
   act({ action: 'plant', crop: 'cai', slot: 1 });
@@ -190,7 +188,6 @@ test('stale action', t => {
   const mid = store.balance(1);
   assert.equal(act({ action: 'water', slot: 1 }).notice, 'Cây chín rồi, thu hoạch thôi!');
   assert.equal(store.balance(1), mid);
-  assert.equal(before, 10);
 });
 
 test('plant without slot uses first empty slot; full garden gives notice', t => {
@@ -215,4 +212,46 @@ test('invalid action/crop/slot throws 400', t => {
   assert.throws(() => store.updateFarmSettings({ crops: [{ key: 'zzz', seed: 1, days: 1, sell: 1 }] }), { status: 400 });
   assert.throws(() => store.updateFarmSettings({ crops: [{ key: 'cai', seed: 1, days: 0, sell: 1 }] }), { status: 400 });
   assert.equal(store.farmSettings().crops.length, 3);
+});
+
+test('weekly cap resets across the Sunday/Monday Vietnam boundary', t => {
+  const { store, clock, act } = fixture(t, 100, '2026-12-12T05:00:00Z'); // Sat noon VN
+  store.updateFarmSettings({ water_cost: 0, weekly_cap: 3, crops: [{ key: 'cai', seed: 1, days: 1, sell: 6 }] });
+  for (const slot of [0, 1]) {
+    act({ action: 'plant', crop: 'cai', slot });
+    act({ action: 'water', slot });
+  }
+  clock.now = new Date('2026-12-13T16:59:00Z'); // Sunday 23:59 VN
+  assert.equal(act({ action: 'sell', slot: 0 }).notice, 'Bán Rau cải được 4⭐!');
+  assert.equal(act({ action: 'sell', slot: 1 }).notice, 'Tuần này vườn đã lời đủ 3⭐ rồi!');
+  act({ action: 'plant', crop: 'cai', slot: 0 });
+  act({ action: 'water', slot: 0 });
+  clock.now = new Date('2026-12-13T17:01:00Z'); // Monday 00:01 VN
+  assert.equal(store.farm(1).week_profit, 0);
+  assert.equal(act({ action: 'sell', slot: 0 }).notice, 'Bán Rau cải được 4⭐!');
+  assert.equal(store.farm(1).week_profit, 3);
+});
+
+test('double sell: second call is a notice and changes nothing', t => {
+  const { store, day, act } = fixture(t);
+  act({ action: 'plant', crop: 'cai', slot: 0 });
+  act({ action: 'water', slot: 0 });
+  day(1);
+  act({ action: 'water', slot: 0 });
+  day(2);
+  act({ action: 'sell', slot: 0 });
+  const balance = store.balance(1);
+  const rows = store.get('SELECT COUNT(*) AS n FROM ledger').n;
+  assert.equal(act({ action: 'sell', slot: 0 }).notice, 'Ô này trống mà!');
+  assert.equal(store.balance(1), balance);
+  assert.equal(store.get('SELECT COUNT(*) AS n FROM ledger').n, rows);
+});
+
+test('zero-price seed and water are allowed on a negative balance', t => {
+  const { store, act } = fixture(t, 0);
+  store.credit(1, -5, 'adjust', 'test');
+  store.updateFarmSettings({ water_cost: 0, crops: [{ key: 'cai', seed: 0, days: 2, sell: 4 }] });
+  assert.equal(act({ action: 'plant', crop: 'cai' }).notice, 'Đã gieo Rau cải!');
+  assert.equal(act({ action: 'water', slot: 0 }).notice, 'Tưới xong! 💧');
+  assert.equal(store.balance(1), -5);
 });
