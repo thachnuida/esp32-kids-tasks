@@ -196,23 +196,7 @@ async function load() {
     tasks = newTasks;
     templates = newTemplates;
     ledger = history.ledger;
-    $('#farm-form').addEventListener('input', () => { farmDirty = true; });
-$('#farm-form').addEventListener('submit', event => {
-  event.preventDefault();
-  const form = event.target;
-  const body = {
-    water_cost: Number(form.elements.water_cost.value), weekly_cap: Number(form.elements.weekly_cap.value),
-    crops: [...form.querySelectorAll('.crop-row')].map(rowEl => ({
-      key: rowEl.dataset.key, seed: Number(rowEl.querySelector('[name=seed]').value),
-      days: Number(rowEl.querySelector('[name=days]').value), sell: Number(rowEl.querySelector('[name=sell]').value),
-    })),
-  };
-  perform(async () => {
-    await api('/farm/settings', 'PUT', body);
-    farmDirty = false;
-  }, 'Đã lưu cài đặt nông trại.');
-});
-$('#more-history').hidden = ledger.length < 100;
+    $('#more-history').hidden = ledger.length < 100;
     renderHistory(history.redemptions);
   } else {
     tasks = []; templates = []; ledger = [];
@@ -368,6 +352,22 @@ $('#workspace').addEventListener('click', event => {
       redemptionKeys.delete(key);
     }, 'Đã đổi quà và trừ sao.');
   }
+});
+$('#farm-form').addEventListener('input', () => { farmDirty = true; });
+$('#farm-form').addEventListener('submit', event => {
+  event.preventDefault();
+  const form = event.target;
+  const body = {
+    water_cost: Number(form.elements.water_cost.value), weekly_cap: Number(form.elements.weekly_cap.value),
+    crops: [...form.querySelectorAll('.crop-row')].map(rowEl => ({
+      key: rowEl.dataset.key, seed: Number(rowEl.querySelector('[name=seed]').value),
+      days: Number(rowEl.querySelector('[name=days]').value), sell: Number(rowEl.querySelector('[name=sell]').value),
+    })),
+  };
+  perform(async () => {
+    await api('/farm/settings', 'PUT', body);
+    farmDirty = false;
+  }, 'Đã lưu cài đặt nông trại.');
 });
 $('#more-history').addEventListener('click', () => {
   if (busy || !ledger.length) return;
